@@ -1,56 +1,143 @@
-# Camera-Motion-Aware Token Reuse for Codec-Based Video LMs
+# cos429-final
 
-COS 429 final project.
+Camera-motion-aware token reuse for codec-based video LMs (COS 429 final project).
+The problem, idea and planned evaluation are in [project_description.md](project_description.md).
 
-## Problem
+This README records each setup and experiment step as we take it, so the work can be reproduced.
+[Setup](#setup) is the current working process; the [Log](#log) below it says what went wrong along the way and why.
 
-Codec-based video language models save compute by reusing what the video codec already knows. Motion vectors and residuals show which parts of a frame changed since the last keyframe, so only those parts need new visual tokens.
+## Layout
 
-Camera motion breaks this. In egocentric video, the camera is always moving. Every motion vector is nonzero and residuals are large across the whole frame, even when nothing in the scene has changed. The model then re-encodes content it has already seen, and the codec saves almost nothing.
+| Path | What it is |
+|---|---|
+| `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
+| `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
+| `scripts/` | Slurm jobs. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
+| `logs/` | Slurm output (not tracked). |
 
-## Idea
+## Setup
 
-Most of the motion in such a frame is the camera's own motion. We estimate it with a single global homography, remove it, and then check which patches still differ.
+Tested on Della (`della-pli` login node, H100 compute nodes). Steps 1–5 need internet and run on the login node;
+Slurm compute nodes have no internet, so everything they use must be downloaded first.
 
-- **Unchanged after compensation:** the content was already seen. Reuse the cached tokens.
-- **Newly revealed:** the patch maps outside the keyframe. Encode it.
-- **Still different after compensation:** something in the scene actually moved or changed. Encode it.
+### 1. Clone with submodules
 
-This sits before token computation. Methods like Matryoshka-style token compression shrink tokens after they've been computed; here we decide whether to compute them at all.
+```bash
+cd /scratch/gpfs/KARTHIKN/$USER
+git clone --recurse-submodules https://github.com/davidweizhongliu/cos429-final
+cd cos429-final
+# in an existing clone instead:  git submodule update --init
+```
 
-## Pipeline
+### 2. Python environment
 
-1. **Keyframe.** Encode keyframe 1 with the vision encoder and cache its patch tokens.
-2. **Codec signals.** Get motion vectors and residuals from the compressed stream for keyframe 1 → frame *t*.
-3. **Global motion.** Treat motion vectors as point correspondences. Fit a homography *H* with RANSAC, which repeatedly samples minimal 4-point sets and refits on the vectors that agree.
-4. **Compensate.** Warp the keyframe into frame *t* with *H*. Then label each patch of frame *t*:
-   - *unseen*: it maps outside the keyframe bounds
-   - *changed*: its absolute pixel difference from the warped keyframe exceeds a threshold
-   - *static*: everything else
-5. **Encode selectively.** Compute tokens only for unseen and changed patches. Reuse cached tokens for static patches.
+```bash
+conda create -y -p /scratch/gpfs/KARTHIKN/$USER/conda/envs/mage python=3.11
+conda activate /scratch/gpfs/KARTHIKN/$USER/conda/envs/mage
 
-## Open questions
+# torch 2.10 for CUDA 13: the newest version with prebuilt mamba-ssm / causal-conv1d wheels
+pip install "torch==2.10.*" "torchvision==0.25.*" --index-url https://download.pytorch.org/whl/cu130
 
-- **Parallax.** A homography is exact only for pure camera rotation or a flat scene. When the camera translates, as it does in walking egocentric video, nearby objects shift relative to the background and leave residuals that look like real change. Options: a tuned threshold, several local homographies, or accepting the extra tokens.
-- **Noisy motion vectors.** Codecs choose motion vectors to save bits, not to track true motion, so they're unreliable in flat or repetitive texture. RANSAC handles outliers; blocks with high residuals can also be filtered out before fitting.
-- **Mapping tokens across frames.** After warping, a static patch in frame *t* usually covers a non-integer offset, and possibly a different scale, on the keyframe's patch grid. Options:
-  - snap to the nearest cached patch
-  - interpolate between cached tokens
-  - keep all tokens in keyframe coordinates (a growing panorama) and position-encode new patches there
-- **Contextual tokens.** ViT tokens depend on neighbouring patches through attention, so a cached token is only an approximation once its neighbours change.
-- **Keyframe refresh.** Chained homographies drift and keyframe overlap shrinks. Start a new keyframe when the reused fraction falls below a threshold.
+# CUDA extensions: --no-build-isolation lets their setup see torch; they download prebuilt wheels, no compiling
+pip install ninja packaging wheel
+pip install --no-build-isolation causal-conv1d mamba-ssm
 
-## Evaluation (planned)
+# the rest of Mage-VL's requirements, minus flash-attn (not needed, see Log)
+pip install -r <(grep -vE '^flash-attn' Mage/mage_vl/requirements.txt)
 
-- **Efficiency:** the fraction of patches or tokens skipped, overall and on clips with heavy camera motion.
-- **Accuracy:** downstream egocentric video QA (e.g. EgoSchema, Ego4D) at a matched token budget.
-- **Baselines:**
-  - encode every frame in full
-  - codec-based gating without motion compensation (CoPE-VideoLM / Gated Residual Tokenization style)
+# full FFmpeg with native H.264/HEVC decoders (Della's system ffmpeg cannot decode H.264)
+conda install -y -c conda-forge ffmpeg
+```
 
-## Related work
+Check:
 
-- MageVL
-- CoPE-VideoLM
-- Gated Residual Tokenization / DIVE-Bench
-- Matryoshka-style token compression
+```bash
+python -c "import torch, mamba_ssm, causal_conv1d, transformers; print(torch.__version__, transformers.__version__)"
+# expect 2.10.0+cu130 and 5.27.0
+ffmpeg -hide_banner -decoders | grep -E ' (h264|hevc) '   # both should be listed
+which ffprobe cv-preinfer                                  # both inside the env
+```
+
+### 3. Mage-VL weights
+
+Keep the Hugging Face cache on scratch (home quota is small) and download the model (10.85 GB):
+
+```bash
+export HF_HOME=/scratch/gpfs/KARTHIKN/$USER/hf_cache   # add to ~/.bashrc
+hf download microsoft/Mage-VL
+```
+
+### 4. VSI-Bench videos
+
+The submodule holds the question files; the videos are git-lfs zips (about 5.7 GB):
+
+```bash
+cd VSI-Bench
+git lfs pull
+for z in arkitscenes scannet scannetpp; do unzip -q -n $z.zip; done
+printf 'arkitscenes/\nscannet/\nscannetpp/\n' >> "$(git rev-parse --git-dir)/info/exclude"   # keep videos out of git
+cd ..
+```
+
+Check: `arkitscenes/` 150 videos, `scannet/` 312, `scannetpp/` 50. `test.jsonl` (the `full` config) has 5,130
+questions over 288 scenes, and every referenced video should exist. The `debiased` and `pruned` configs are
+`test_debiased.parquet` and `test_pruned.parquet`.
+
+### 5. Inference smoke test
+
+```bash
+mkdir -p logs
+sbatch scripts/smoke_mage_vl.slurm
+```
+
+It runs the three examples from `Mage/mage_vl/README.md` (image, frame-sampled video, traditional-codec video) on one
+H100 and takes under 2 minutes. Each prints a description; compare with the sample outputs in that README.
+The script has our env and cache paths and the `pli_x` account hard-coded; edit them if yours differ.
+
+Offline settings the job needs (copy these into any Mage-VL job):
+
+```bash
+export HF_HOME=/scratch/gpfs/KARTHIKN/$USER/hf_cache
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # compute nodes have no internet
+export USE_HUB_KERNELS=NO                        # otherwise transformers tries to download kernels at load time
+```
+
+## Log
+
+### 2026-12-11: Repository setup
+
+- Moved the original README to `project_description.md`; this file is now the setup guide and step log.
+- Added submodules: `Mage/` pinned at `ebe8581`, `VSI-Bench/` pinned at `3a6a1cf`.
+
+### 2026-12-11: Mage-VL environment
+
+- Plain `pip install torch` gave torch 2.15 (CUDA 13.2). `mamba-ssm` and `flash-attn` have no prebuilt wheels for it,
+  and compiling them failed: torch 2.15's headers need C++20, and both packages build with C++17.
+- Prebuilt `mamba-ssm` 2.3.2.post1 and `causal-conv1d` 1.7.0 wheels exist for torch 2.9 and 2.10, so we use torch 2.10
+  (still meets Mage-VL's `torch>=2.9`).
+- `flash-attn` is left out. Its newest release (2.8.3.post2) has prebuilt wheels only up to torch 2.8. Mage-VL does
+  not need it: the model code supports PyTorch `sdpa` attention, and `inference_base.py` does not ask for flash
+  attention.
+- Installs ran on the login node.
+
+### 2026-12-11: Mage-VL weights
+
+- Downloaded `microsoft/Mage-VL` (Apache-2.0), snapshot `d88b153`, into `/scratch/gpfs/KARTHIKN/dl3533/hf_cache`.
+
+### 2026-12-11: Smoke test
+
+Two failures before it worked:
+
+- **Hub kernels** (job 19414577). Loading the model made transformers try to download `kernels-community/activation`,
+  an optional speed-up, which fails offline. Fixed with `USE_HUB_KERNELS=NO`.
+- **FFmpeg** (job 19416816). Della's `/usr/bin/ffprobe` is the RHEL build without FFmpeg's native H.264 decoder
+  ("libopenh264: Unable to create decoder"), so the codec path failed. Fixed by installing conda-forge's `ffmpeg` into
+  the env. This matters for our own method too: FFmpeg exports motion vectors only from its native decoders.
+
+Job 19417013 (1 H100, 4 CPUs, 32 GB; 1 min 39 s): all three examples produced outputs matching the README samples.
+
+### 2026-12-11: VSI-Bench
+
+- `git lfs pull` and unzip as in Setup step 4. All 288 scenes referenced by `test.jsonl` have their video.
+- `full` question types: object size (953), absolute distance (834), relative distance (710), appearance order (618),
+  counting (565), relative direction easy/medium/hard (217/378/373), room size (288), route planning (194).
