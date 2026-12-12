@@ -379,7 +379,9 @@ Facts we have checked, so they don't have to be rediscovered.
 - **Dev/held-out split.** Steps 1–2 tune cutoffs on "development videos" and Step 4 tests on held-out videos. Fix the
   split (by scene, so no video is in both) before looking at any results, and never tune on the held-out part.
 - **Which reported number to match.** What settings produced Mage-VL's 64.3 on VSI-Bench (codec or frames, tc,
-  `full` or `debiased`)? Check the Mage paper before comparing in Step 1.
+  `full` or `debiased`)? Check the Mage paper before comparing in Step 1. Our debiased HEVC tc32 baseline scored
+  54.3; the user expects debiased scores to differ from the reported number, so this gap alone is not treated as a
+  setup problem (2026-12-12). A like-for-like check would need a `full` run.
 - **Scoring.** VSI-Bench mixes multiple-choice and numeric answers. Use the benchmark's official metrics (accuracy for
   multiple choice, mean relative accuracy for numbers).
 - **B-frames for geometry.** The VSI-Bench files contain B-frames (frames 1 and 19 of `arkitscenes/41069025` are B;
