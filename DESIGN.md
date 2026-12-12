@@ -391,8 +391,9 @@ Facts we have checked, so they don't have to be rediscovered.
   no-B-frame encode used only for geometry, with frames aligned to the originals. Either way, map the geometry onto
   Mage's sampled frame IDs and 320×416 patch grid.
 - **Default settings.** Mage's config sets codec `patch` 14 and leaves the canvas pixel budget at 4,000,000;
-  `inference_base.py` passes 16 and 150,000 (what our script uses, and what the cache above was built with). Confirm
-  before running baselines.
+  `inference_base.py` passes 16 and 150,000 (what our script uses, what the cache above was built with, and what the
+  six baselines used). Still unconfirmed which of the two Mage's reported numbers used; methods must use the same
+  settings as the baselines they are compared with.
 
 ## Decisions
 

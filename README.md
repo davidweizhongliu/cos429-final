@@ -162,6 +162,14 @@ python scripts/evaluation/vsibench.py results/mage_vl_codec_dcvcrt_tc32_debiased
     logging files (a rerun rebuilds missing video records without answering again).
 - Shared by all runs: `results/per_video/<dataset>/<scene>/` (video info, macroblock bit cost, motion vectors).
 - Score a full-set run on the debiased subset too with `vsibench.py ... --subset debiased`.
+- **Publishing:** finished runs go to the public Hugging Face dataset
+  [dl3533/cos429](https://huggingface.co/datasets/dl3533/cos429), one top-level folder per method (`baselines/` holds
+  the six first runs), each run in its layout above, lock files left out. Use the `mage` env's `hf`/huggingface_hub
+  (logged in as `dl3533`), then add the folder to the dataset README's table:
+  ```bash
+  hf upload dl3533/cos429 results/<run> <method>/<run> --repo-type dataset --exclude "*.lock"
+  ```
+  `results/per_video/` (3 GB, shared by all runs) is not uploaded.
 
 ## Log
 
