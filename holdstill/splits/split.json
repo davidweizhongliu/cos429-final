@@ -1,0 +1,65 @@
+{
+  "questions_file": "VSI-Bench/test_debiased.parquet",
+  "unit": "video (all of a video's questions on one side)",
+  "stratified_by": "dataset",
+  "dev_fraction": 0.2,
+  "seed": 429,
+  "rng": "numpy.random.default_rng(seed).choice per dataset, datasets and videos in sorted order",
+  "counts": {
+    "dev": {
+      "videos": 55,
+      "questions": 434,
+      "questions_by_type": {
+        "obj_appearance_order": 61,
+        "object_abs_distance": 74,
+        "object_counting": 48,
+        "object_rel_direction_easy": 39,
+        "object_rel_direction_hard": 30,
+        "object_rel_direction_medium": 12,
+        "object_rel_distance": 45,
+        "object_size_estimation": 62,
+        "room_size_estimation": 41,
+        "route_planning": 22
+      }
+    },
+    "heldout": {
+      "videos": 219,
+      "questions": 1928,
+      "questions_by_type": {
+        "obj_appearance_order": 257,
+        "object_abs_distance": 360,
+        "object_counting": 203,
+        "object_rel_direction_easy": 173,
+        "object_rel_direction_hard": 86,
+        "object_rel_direction_medium": 42,
+        "object_rel_distance": 265,
+        "object_size_estimation": 291,
+        "room_size_estimation": 159,
+        "route_planning": 92
+      }
+    }
+  },
+  "per_source": {
+    "arkitscenes": {
+      "videos": 139,
+      "dev_videos": 28,
+      "heldout_videos": 111,
+      "dev_questions": 145,
+      "heldout_questions": 530
+    },
+    "scannet": {
+      "videos": 86,
+      "dev_videos": 17,
+      "heldout_videos": 69,
+      "dev_questions": 163,
+      "heldout_questions": 772
+    },
+    "scannetpp": {
+      "videos": 49,
+      "dev_videos": 10,
+      "heldout_videos": 39,
+      "dev_questions": 126,
+      "heldout_questions": 626
+    }
+  }
+}
