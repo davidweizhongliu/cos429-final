@@ -14,7 +14,8 @@ This README records each setup and experiment step as we take it, so the work ca
 | `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
 | `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
 | `scripts/tests/` | Slurm checks. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
-| `scripts/evaluation/` | VSI-Bench evaluation: `eval_mage_vl.py` (runner), `vsibench.py` (questions, official prompts and scoring), `eval_mage_vl.slurm` (job). |
+| `scripts/evaluation/` | VSI-Bench evaluation, shared by every run: `eval_mage_vl.py` (runner), `vsibench.py` (questions, official prompts and scoring), `eval_mage_vl.slurm` (job), logging and submission scripts. One subfolder per family of runs for what only those runs use (queue files, checks): `baselines/` now; `homography/`, `epipen/` etc. as they come. |
+| `scripts/evaluation/baselines/` | Baseline queue files; `reader_fix.py` + `count_copies.py`: the "frame reading corrected" baseline (`--reader-fix`) and the check for frames Mage's reader copies. |
 | `results/` | One folder per evaluation run: `run.json`, `shards/` (per-shard predictions and job log), merged `predictions.jsonl` and `summary.json`. |
 | `cache/` | Mage-VL codec preprocessing cache, one folder per video and setting (not tracked). |
 | `logs/` | Slurm output (not tracked). |
@@ -117,7 +118,7 @@ export USE_HUB_KERNELS=NO                        # otherwise transformers tries 
 ```bash
 # several runs one after another, one command (queue file: one run's submit_eval.sh arguments per line). Each run is
 # submitted when the previous one ends; incomplete runs are resubmitted (up to 3 times). Stop: scancel --name=queue-<name>
-scripts/evaluation/submit_queue.sh scripts/evaluation/queues/baselines_debiased.txt
+scripts/evaluation/submit_queue.sh scripts/evaluation/baselines/baselines_debiased.txt
 
 # usual way: one command submits the per-video records job (CPU) and then the shards (GPU array), which start only
 # if the records job succeeds. Checks the arguments first; --dry-run prints the sbatch commands without submitting.
@@ -137,6 +138,12 @@ sbatch --array=0-7 scripts/evaluation/eval_mage_vl.slurm --num-shards 8 --questi
 python scripts/evaluation/eval_mage_vl.py --num-shards 8 --questions debiased --codec-engine dcvc-rt \
     --target-canvas 32 --merge-only
 python scripts/evaluation/vsibench.py results/mage_vl_codec_dcvcrt_tc32_debiased/predictions.jsonl
+
+# corrected baseline: hevc with Mage's reader switch that stops sampled frames being replaced by copies
+# (run names end in _readerfix; see scripts/evaluation/baselines/reader_fix.py)
+scripts/evaluation/submit_queue.sh scripts/evaluation/baselines/baselines_reader_fix_debiased.txt
+python scripts/evaluation/baselines/count_copies.py results/mage_vl_codec_hevc_tc32_debiased \
+    results/mage_vl_codec_hevc_readerfix_tc32_debiased
 ```
 
 - `--questions` takes `full`, `debiased`, `pruned` or a `.jsonl`/`.parquet` file; `--ids-file` keeps only listed ids.

@@ -1,0 +1,7 @@
+# Corrected baseline "Mage-VL, frame reading corrected" (reader_fix.py): Mage-VL default (hevc, bit cost) with
+# --reader-fix, at tc32/16/8 on the debiased set; compare with the first three runs of baselines_debiased.txt.
+# DCVC-RT has no copied frames, so it has no corrected run. Same shards and time limit as the released hevc runs.
+# One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --reader-fix --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --reader-fix --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --reader-fix --target-canvas 8

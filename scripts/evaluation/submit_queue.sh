@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run a list of evaluations one after another with a single command. Run from the repo root on a login node:
 #
-#   scripts/evaluation/submit_queue.sh scripts/evaluation/queues/baselines_debiased.txt
-#   scripts/evaluation/submit_queue.sh --dry-run scripts/evaluation/queues/baselines_debiased.txt
+#   scripts/evaluation/submit_queue.sh scripts/evaluation/baselines/baselines_debiased.txt
+#   scripts/evaluation/submit_queue.sh --dry-run scripts/evaluation/baselines/baselines_debiased.txt
 #
 # The queue file has one run per line (submit_eval.sh arguments; # comments and blank lines ignored). Each call
 # advances the queue by one step:

@@ -11,9 +11,14 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
 *Last updated 2026-12-12.*
 
-- **Stage (2026-12-12):** the six first baselines are done (debiased; HEVC and DCVC-RT at tc32/16/8; scores in the
-  Journal) and uploaded to the public HF dataset `dl3533/cos429` under `baselines/` (README there describes the
-  files). Future method runs go in sibling folders. Shared `results/per_video/` (3 GB) is not uploaded.
+- **Stage (2026-12-12):** nine baselines are done (debiased): HEVC and DCVC-RT as released, plus HEVC with frame
+  reading corrected (`readerfix`), each at tc32/16/8 (scores in the Journal). All are in the public HF dataset
+  `dl3533/cos429` under `baselines/` (its README describes the files and the copied-frame bug). Future method runs go
+  in sibling folders. Shared `results/per_video/` (3 GB) is not uploaded.
+- **Corrected HEVC vs released** (overall; paired bootstrap over videos, 95% interval): tc32 55.6 vs 54.3
+  (+1.35, −0.04 to +2.80); tc16 50.2 vs 51.3 (−1.09, −2.91 to +1.00); tc8 47.4 vs 44.6 (+2.81, +0.66 to +5.04).
+  Same mean tokens (within 1.5%). 28–36% of questions change score between the two, so single-run differences of
+  1–2 points are within run-to-run variation: compare every method with a paired bootstrap.
 - **Done:** Mage-VL runs offline on Della. VSI-Bench is downloaded and unzipped. `scripts/evaluation/` can answer and
   score any list of VSI-Bench questions (see [Code](#code)), with either codec engine (`hevc` default or `dcvc-rt`),
   split into concurrent Slurm array shards, and resubmitted safely after a timeout (idempotent reruns).
@@ -22,11 +27,18 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   on 6 debiased questions (hevc, local H100), the score dump also on DCVC-RT. See the table below and the Journal.
 - **Plan revised 2026-12-12** after review (see Decisions): Mage scores patches by bit cost, so baselines, the
   "looks the same" check and the keyframe reference changed, and a premise check now comes before Steps 2–3.
+- **Found 2026-12-12:** Mage's released HEVC path shows the model copies of earlier frames in place of 16–21% of
+  sampled frames (a reader default; see Technical notes). `--reader-fix` gives the corrected baseline; its three
+  runs are done and uploaded.
 - **Next:**
-  1. Decide the dev/held-out split (see Open questions).
-  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos.
-  3. New method runs: add a queue file under `scripts/evaluation/queues/`, run it with `submit_queue.sh` (after an
-     explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`, next to `baselines/`.
+  1. Run `count_copies.py`'s dense check (against `bitcost_mb.npz`) over all HEVC runs as a CPU job; on the login
+     node it was killed (exit 137). Only the within-group check has run across all videos so far.
+  2. Decide the dev/held-out split (see Open questions).
+  3. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos, on
+     reader-fixed builds (in released builds, a copied frame's bit cost belongs to another frame).
+  4. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
+     `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
+     Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -96,7 +108,19 @@ Cache entries built before logging have no score dump; they are deleted and rebu
 
 ## Code
 
-All under `scripts/evaluation/`. Run from the repo root; usage is also in README step 6.
+All under `scripts/evaluation/`. Run from the repo root; usage is also in README step 6. Scripts every run uses sit
+directly in `scripts/evaluation/`; what only one family of runs uses (queue files, checks) goes in its own subfolder:
+`baselines/` now, `homography/`, `epipen/` etc. as they come.
+
+- **`baselines/`** — queue files `baselines_debiased.txt` (the six first baselines) and
+  `baselines_reader_fix_debiased.txt` (corrected HEVC, tc32/16/8); `reader_fix.py` (the reader bug, the fix, and
+  checks: copied frames in a score dump, and the reader asked directly with target-only on and off);
+  `count_copies.py` (command line: copied-frame and copied-patch shares per run, `--reader-check DATASET/SCENE`).
+- **`--reader-fix`** (`eval_mage_vl.py`, hevc only): `codec_logging.py` adds Mage's `--disable_target_only` to the
+  cv-preinfer command and builds under `cache/online_codec/reader_fix/` (Mage's cache key ignores the flag). Each
+  build's `epipen_build.json` records `reader_fix`; an entry whose value differs from the run's is refused. Run
+  names gain `_readerfix` (`mage_vl_codec_hevc_readerfix_tc32_debiased`); `run.json` records `reader_fix` only when
+  on, so the released baselines' folders still match.
 
 - **`vsibench.py`** — loads questions (`full`, `debiased`, `pruned`, or any `.jsonl`/`.parquet`; optional id list),
   builds the official prompt, and scores answers exactly like the official lmms-eval task: first word of the output,
@@ -163,7 +187,7 @@ All under `scripts/evaluation/`. Run from the repo root; usage is also in README
   per-queue lock; records each evaluation before its follow-up and repairs a missing follow-up; checks queue capacity
   first (retry in 15 min if full); a second call while a follow-up job is queued does nothing. Needed because gputest allows 25 queued jobs per user and the six
   baselines have 72 shards. The follow-up job takes a GPU only to be routed to gputest (CPU queue ~13 h).
-  `queues/baselines_debiased.txt`: the six first baselines (hevc 8 shards, DCVC-RT 16 shards, 30-min shards).
+  `baselines/baselines_debiased.txt`: the six first baselines (hevc 8 shards, DCVC-RT 16 shards, 30-min shards).
 - **`eval_mage_vl.slurm`** — 1 Della A100 (account `karthikn`, `--gres=gpu:a100:1`, no MIG), 4 CPUs, 32 GB, 2 h;
   jobs of ≤30 min are routed to `gputest` (max 3 running per user). PLI H100s via `submit_eval.sh --pli`. Sets the offline variables and
   `ONLINE_CODEC_CACHE_DIR=cache/online_codec`. Arguments pass through to `eval_mage_vl.py`; submit with
@@ -299,8 +323,11 @@ the epipole, which marks the direction the camera is travelling. Finding it sepa
 Versions (revised 2026-12-12; the old "motion term removed" baseline is dropped because Mage's released code has no
 motion term):
 
-1. **Mage-VL default** (bit-cost selection).
-2. **Mage-VL's DCVC-RT option** (neural codec).
+1. **Mage-VL default** (bit-cost selection), as released.
+1b. **Mage-VL default, frame reading corrected** (`--reader-fix`): the same with Mage's own reader switch, so no
+   sampled frame is a copy of an earlier one (Technical notes). A corrected baseline, not part of EpiPEN: EpiPEN is
+   compared mainly against it, and the gap between 1 and 1b is reported as a finding of its own.
+2. **Mage-VL's DCVC-RT option** (neural codec; has no copied frames).
 3. *Optional:* **motion-magnitude selector** following the paper's description, to show how badly a naive motion-based
    score handles camera motion.
 4. **EpiPEN, homography only:** bit cost, with patches that pass the four Step 2 checks zeroed.
@@ -366,6 +393,38 @@ Facts we have checked, so they don't have to be rediscovered.
     `src_patch_position.npy` (frame, row, column of every canvas patch), `frame_ids.npy` (sampled frames) and the
     canvas images.
   - VSI-Bench videos contain B-frames, so motion vectors can point to future frames.
+- **Mage's selection in detail** (read from `codec_selector/core/pipeline.py`, `plugins/groupers/readiness.py`,
+  `plugins/selectors/topk_2x2_bitcost.py`, codec-video-prep 0.2.5; settings from a cached `meta.json`):
+  - Sampling: tc × 8 frames, uniform; samples on codec I-frames are moved one frame later.
+  - Score: H.264 macroblock bit cost → `log1p` → divided by **that frame's own** 99th percentile, clipped to
+    [0, 1] → nearest-neighbour resize to 320×416 → summed per patch, then per 2×2 block (130 blocks per frame).
+    Scores are relative within each frame, so a nearly static frame still has blocks near 1.
+  - Groups: threshold = mean top-390 block-score sum over fixed 32-frame chunks; each group grows from 8 sampled
+    frames (max 64) until that sum passes the threshold with picks spread over 3 time bins, and stops once a frame
+    adds < 5%. Trailing frames short of 8 are dropped.
+  - Selection: first usable frame of the group whole (520 patches); the other 3 canvases = global top 390 blocks
+    over all other frames. No per-frame cap (hevc), no comparison with the keyframe or other picks; the only pixel
+    check is `frame_is_bad` (black, solid or corrupt frames), one frame at a time. Bit cost compares a block with
+    the encoder's reference (about 1/30 s earlier), not with the keyframe or the patches already picked.
+  - Consequence: keyframe tokens are exactly 25% of every run's tokens, and tc changes the **number of groups**
+    (HEVC mean 8.4 / 4.1 / 2.0 at tc32/16/8), not the in-between budget per group. Freed in-between slots cannot
+    buy more keyframes unless grouping changes.
+- **Copied frames in Mage's HEVC path (found 2026-12-12).** Mage reads only its sampled frames, with `cv_reader_fast`
+  in "target-only" mode (default). In that mode the reader returns no bit cost for most sampled **P-frames**, and
+  `cv_reader_fetch_bitcost` then silently replaces the whole record, **pixels included**, with the previous sampled
+  frame's. Those canvases show the earlier frame again under the later frame's id and timestamp; identical scores
+  make top-k pick the same blocks in both.
+  - Debiased baselines (`count_copies.py`): copied frames 16.1% at tc32 and 21.2% at tc8, giving 16.9% / 21.2% of
+    in-between patches; 233/274 videos affected at tc32, 273/274 at tc8. DCVC-RT: none.
+  - Checked on scannetpp/09c1414f1b: 79 of 83 sampled P-frames come back without bit cost (B-frames all fine);
+    patches labelled frame 85 match decoded frame 64 (mean difference 3.7 grey levels) and not frame 85 (110).
+    Our full-video records (`bitcost_mb.npz`) are not affected: no frame of the 274 videos repeats its predecessor.
+  - Fix: Mage's own `cv-preinfer --disable_target_only` ("Disable target-only bitcost pruning for legacy-compatible
+    bitcost maps"; sets `CVR_DISABLE_TARGET_ONLY=1`), which Mage-VL's processor never passes. Every frame then gets
+    its own pixels and the same bit cost as a full read, at the same reading time (6.8 s vs 6.7 s for 256 frames).
+    The switch is Mage's; that its default duplicates frames is our finding.
+  - Grouping uses bit cost, so a fixed build can have different groups and token counts (09c1414f1b at tc32: 9 groups
+    / 4,680 tokens fixed vs 8 / 4,160 released). Compare against logged tokens, as planned.
 - **numpy must stay below 2** (`codec-video-prep` requires it): use pandas<3 and pyarrow<20 with numpy 1.26.4.
 - **Reported accuracy.** The Mage-VL README reports **64.3** on VSI-Bench for Mage-VL-4B (Qwen3-VL-4B: 53.3). It does
   not say which codec settings or VSI-Bench version that used.
@@ -418,6 +477,11 @@ Facts we have checked, so they don't have to be rediscovered.
 - **2026-12-12** Evaluation jobs are sharded by video (Slurm job arrays) and must be idempotent. Resubmitting the same
   command after a timeout or crash skips answered questions and retries errored ones. A results folder is tied to one
   set of settings (`run.json`).
+- **2026-12-12** Mage's copied frames are fixed with Mage's own reader switch (`--reader-fix`) and reported as a
+  corrected baseline ("frame reading corrected"), not as an EpiPEN contribution. EpiPEN is compared mainly against
+  it. Its code lives with the baselines (`scripts/evaluation/baselines/`), not in a method folder.
+- **2026-12-12** `scripts/evaluation/` layout: scripts every run uses at the top level, one subfolder per family of
+  runs (`baselines/`, later `homography/`, `epipen/`, …) for its queue files and checks.
 
 ## Journal
 
@@ -566,6 +630,52 @@ Facts we have checked, so they don't have to be rediscovered.
   `gputest`, start at once; Della 2 h → ~Dec 20; PLI 2 h → ~Dec 13; CPU job → ~13 h at any time limit. Added
   `--gpu-time` and `--no-records-job` to `submit_eval.sh`. All earlier timings were measured on the H100; A100 runs
   will be slower, and timing comparisons (item 8) should stay within one GPU type (`jobs.jsonl` records the GPU).
+- Read Mage's selection code end to end (Technical notes, "Mage's selection in detail"). Keyframe tokens are 25% of
+  every baseline run; tc sets the number of groups.
+- **Found copied frames in Mage's HEVC path** (Technical notes): 16–21% of sampled frames are copies of earlier ones
+  because of the reader's target-only default; DCVC-RT has none. Cause traced to P-frames returned without bit cost
+  and the wrapper's silent fill-in.
+- Added `--reader-fix` (corrected baseline) and moved the baselines queue to `scripts/evaluation/baselines/`; new
+  `baselines/reader_fix.py`, `count_copies.py`, `baselines_reader_fix_debiased.txt`. Tests (local H100, login node):
+  - `count_copies.py` reproduces 16.1% / 16.9% (hevc tc32) and 0 (DCVC-RT tc32); `--reader-check` on 09c1414f1b:
+    79 P-frames without bit cost released, 0 fixed.
+  - 3 debiased questions on 09c1414f1b with `--reader-fix`, tc32: 0 errors; entry built under
+    `cache/online_codec/reader_fix/`, `reader_fix: true` in the build file and the run's video record; 0 copied
+    frames (78 in the released entry); same sampled frame ids; top-k replay of the dump matches the selection;
+    patches labelled frames 85 / 170 / 235 now match their own decoded frames (3–7 grey levels, 46–73 vs the frame
+    they used to copy).
+  - A released run pointed at the fixed cache refused the entry (`built with reader_fix=True`).
+  - `--reader-fix` with DCVC-RT or the frames backend is refused; the baselines queue dry run still reports all six
+    runs complete; the reader-fix queue dry run would submit run 1 (8 shards). That dry run created
+    `results/mage_vl_codec_hevc_readerfix_tc32_debiased/run.json` (it claims the folder, as every dry run does).
+- Fixed two points from Codex's review of the reader fix, and added the check it suggested:
+  1. **An inherited `CVR_DISABLE_TARGET_ONLY=1` could mislabel a build:** a released command then built fixed
+     canvases but recorded `reader_fix: false`. The codec launcher now sets the variable from the flag alone. Test
+     (launcher run directly on 09c1414f1b): released command with `=1` inherited → `reader_fix: false`, 78 copies,
+     same selection and canvas layout as the cached released entry; fixed command with the variable unset →
+     `reader_fix: true`, 0 copies, identical to the cached fixed entry. (The two released builds differ in 2 frames'
+     block scores by ≤ 1.8e-4, float rounding, most likely the A100 vs local CPU; selections identical.)
+  2. **`reader_fix.py` said grouping and the token budget were unchanged:** now it separates unchanged algorithms
+     and settings from changed groups, selections and token counts.
+  3. **The within-group check is a heuristic** (it finds copies, cannot show a frame is correct, misses copies
+     across groups). Added `dense_check`, now the default in `count_copies.py` for hevc runs: every sampled frame's
+     block scores against its own frame recomputed from `bitcost_mb.npz`. On 09c1414f1b: 79 frames wrong in the
+     released build (all copies of other sampled frames; the heuristic found 78), 0 in the fixed build.
+- **Corrected HEVC baselines done.** Queue `baselines_reader_fix_debiased` submitted by the user at 10:40; all three
+  runs complete by ~11:23 (no retries). Each run: 2,362 questions, 0 errors, 274 videos with record json + npz, every
+  video record `reader_fix: true`; within-group check: 0 copied frames in all three. Overall (released → corrected):
+  tc32 54.28 → 55.63, tc16 51.27 → 50.18, tc8 44.58 → 47.39. Mean tokens 4,313 → 4,318, 2,120 → 2,133,
+  1,047 → 1,061; mean groups per video unchanged to ±0.03. Paired bootstrap over videos (1,000 resamples, seed 0),
+  difference and 95% interval: +1.35 [−0.04, +2.80], −1.09 [−2.91, +1.00], +2.81 [+0.66, +5.04]. 667 / 854 / 794 of
+  2,362 questions change score between the two runs. Per task, appearance order and relative direction gain most at
+  tc32 and tc8 (up to +6.0 and +5.2) but move in opposite directions at tc16. Reading: the fix clearly helps at tc8,
+  probably at tc32, and is within noise at tc16. GPUs were mixed A100 models (40/80 GB, SXM/PCIe); see `jobs.jsonl`.
+- The dense check over all videos (`count_copies.py` default) was killed on the login node (exit 137) and has not
+  been rerun; only the within-group check covers all videos.
+- Uploaded the three `readerfix` runs to `dl3533/cos429` under `baselines/` (568 files each, as the released HEVC
+  runs; lock files left out) and extended its README: rows in the baselines table, a section on the copied-frame bug
+  and the comparison above, the `reader_fix` record field, and a corrected GPU note (the released tc16/tc8 runs also
+  used 40 GB and PCIe A100s). Commit `21ed4bbf`.
 
 ### 2026-12-11
 
