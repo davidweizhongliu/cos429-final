@@ -1,7 +1,8 @@
 # cos429-final
 
 Camera-motion-aware token reuse for codec-based video LMs (COS 429 final project).
-The problem, idea and planned evaluation are in [project_description.md](project_description.md).
+The method, plan, current status and journal are in [DESIGN.md](DESIGN.md); the original pitch is in
+[project_description.md](project_description.md).
 
 This README records each setup and experiment step as we take it, so the work can be reproduced.
 [Setup](#setup) is the current working process; the [Log](#log) below it says what went wrong along the way and why.
