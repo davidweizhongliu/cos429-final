@@ -1,0 +1,6 @@
+[submodule "Mage"]
+	path = Mage
+	url = https://github.com/microsoft/Mage
+[submodule "VSI-Bench"]
+	path = VSI-Bench
+	url = https://huggingface.co/datasets/nyu-visionx/VSI-Bench

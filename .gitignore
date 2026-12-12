@@ -1,0 +1,8 @@
+logs/
+__pycache__/
+*.pyc
+cache/
+# all evaluation outputs: runs, per-video records, queue state (DESIGN.md, Run logging requirements)
+results/
+# lock files (runs, shards, video records)
+*.lock
