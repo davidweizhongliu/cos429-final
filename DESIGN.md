@@ -27,16 +27,14 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   on 6 debiased questions (hevc, local H100), the score dump also on DCVC-RT. See the table below and the Journal.
 - **Plan revised 2026-12-12** after review (see Decisions): Mage scores patches by bit cost, so baselines, the
   "looks the same" check and the keyframe reference changed, and a premise check now comes before Steps 2–3.
-- **Found 2026-12-12:** Mage's released HEVC path shows the model copies of earlier frames in place of 16–21% of
+- **Found 2026-12-12:** Mage's released HEVC path shows the model copies of earlier frames in place of 17–22% of
   sampled frames (a reader default; see Technical notes). `--reader-fix` gives the corrected baseline; its three
   runs are done and uploaded.
 - **Next:**
-  1. Run `count_copies.py`'s dense check (against `bitcost_mb.npz`) over all HEVC runs as a CPU job; on the login
-     node it was killed (exit 137). Only the within-group check has run across all videos so far.
-  2. Decide the dev/held-out split (see Open questions).
-  3. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos, on
+  1. Decide the dev/held-out split (see Open questions).
+  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos, on
      reader-fixed builds (in released builds, a copied frame's bit cost belongs to another frame).
-  4. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
+  3. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
 - **Blockers:** none.
@@ -414,8 +412,11 @@ Facts we have checked, so they don't have to be rediscovered.
   `cv_reader_fetch_bitcost` then silently replaces the whole record, **pixels included**, with the previous sampled
   frame's. Those canvases show the earlier frame again under the later frame's id and timestamp; identical scores
   make top-k pick the same blocks in both.
-  - Debiased baselines (`count_copies.py`): copied frames 16.1% at tc32 and 21.2% at tc8, giving 16.9% / 21.2% of
-    in-between patches; 233/274 videos affected at tc32, 273/274 at tc8. DCVC-RT: none.
+  - Debiased baselines, dense check (`count_copies.py`; every sampled frame against its own frame in our full-video
+    read): frames that are another sampled frame's 16.7% / 20.9% / 21.5% at tc32 / 16 / 8 (11,645 / 7,286 / 3,741
+    frames; every mismatched frame is a copy of another sampled frame); videos affected 233 / 267 / 273 of 274.
+    The within-group heuristic finds slightly fewer (16.1% / 20.4% / 21.2%); in-between patches selected from those
+    frames: 16.9% / 20.9% / 21.2%. DCVC-RT: none. Corrected (`readerfix`) runs: 0 of 121,008 sampled frames wrong.
   - Checked on scannetpp/09c1414f1b: 79 of 83 sampled P-frames come back without bit cost (B-frames all fine);
     patches labelled frame 85 match decoded frame 64 (mean difference 3.7 grey levels) and not frame 85 (110).
     Our full-video records (`bitcost_mb.npz`) are not affected: no frame of the 274 videos repeats its predecessor.
@@ -670,8 +671,13 @@ Facts we have checked, so they don't have to be rediscovered.
   2,362 questions change score between the two runs. Per task, appearance order and relative direction gain most at
   tc32 and tc8 (up to +6.0 and +5.2) but move in opposite directions at tc16. Reading: the fix clearly helps at tc8,
   probably at tc32, and is within noise at tc16. GPUs were mixed A100 models (40/80 GB, SXM/PCIe); see `jobs.jsonl`.
-- The dense check over all videos (`count_copies.py` default) was killed on the login node (exit 137) and has not
-  been rerun; only the within-group check covers all videos.
+- **Dense check over all six HEVC runs** (local, login node): released tc32 / 16 / 8: 11,645 / 7,286 / 3,741 sampled
+  frames (16.7% / 20.9% / 21.5%) do not match their own frame in the full-video read, all of them copies of another
+  sampled frame; 233 / 267 / 273 of 274 videos affected. Corrected runs: 0 wrong frames in any video. The heuristic
+  undercounts slightly (it misses copies across groups). On the login node, a single process for released tc32 was
+  killed twice (exit 137, no OOM recorded in the user cgroup; probably the login node's limit on long processes);
+  it ran as six parallel slices of its videos, ~4 min each, ~4.8 s per video. HF README updated with these counts
+  (commit `1c79db30`); its patch shares stay the within-group ones, labelled as lower bounds.
 - Uploaded the three `readerfix` runs to `dl3533/cos429` under `baselines/` (568 files each, as the released HEVC
   runs; lock files left out) and extended its README: rows in the baselines table, a section on the copied-frame bug
   and the comparison above, the `reader_fix` record field, and a corrected GPU note (the released tc16/tc8 runs also
