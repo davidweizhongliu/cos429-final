@@ -1,6 +1,6 @@
 #!/bin/bash
 # Smoke test: run the three Mage-VL README examples (image, frame-sampled video, codec video) on one GPU.
-# Submit from the repo root:  sbatch scripts/smoke_mage_vl.slurm
+# Submit from the repo root:  sbatch scripts/tests/smoke_mage_vl.slurm
 #SBATCH --job-name=mage-smoke
 #SBATCH --account=pli_x
 #SBATCH --partition=pli

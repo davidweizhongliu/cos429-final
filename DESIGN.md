@@ -145,7 +145,7 @@ Facts we have checked, so they don't have to be rediscovered.
 - **Environment.** Conda env `/scratch/gpfs/KARTHIKN/dl3533/conda/envs/mage`: torch 2.10.0+cu130, transformers 5.27.0,
   mamba-ssm 2.3.2.post1, conda-forge FFmpeg. No flash-attn: Mage-VL uses PyTorch `sdpa`. Details in README.
 - **Compute nodes are offline.** Every Mage-VL job needs `HF_HOME=/scratch/gpfs/KARTHIKN/dl3533/hf_cache`,
-  `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` and `USE_HUB_KERNELS=NO`. Template: `scripts/smoke_mage_vl.slurm`
+  `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` and `USE_HUB_KERNELS=NO`. Template: `scripts/tests/smoke_mage_vl.slurm`
   (1 H100, 4 CPUs, 32 GB; the three README examples take about 1.5 minutes).
 - **FFmpeg.** Use the env's FFmpeg, not `/usr/bin/ffmpeg`: Della's system build has no native H.264 decoder, and
   FFmpeg exports motion vectors (`-flags2 +export_mvs`) only from its native H.264/HEVC decoders.

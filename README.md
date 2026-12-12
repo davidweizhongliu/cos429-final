@@ -13,7 +13,8 @@ This README records each setup and experiment step as we take it, so the work ca
 |---|---|
 | `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
 | `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
-| `scripts/` | Slurm jobs. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
+| `scripts/tests/` | Slurm checks. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
+| `scripts/evaluation/` | Evaluation jobs (empty so far). |
 | `logs/` | Slurm output (not tracked). |
 
 ## Setup
@@ -88,7 +89,7 @@ questions over 288 scenes, and every referenced video should exist. The `debiase
 
 ```bash
 mkdir -p logs
-sbatch scripts/smoke_mage_vl.slurm
+sbatch scripts/tests/smoke_mage_vl.slurm
 ```
 
 It runs the three examples from `Mage/mage_vl/README.md` (image, frame-sampled video, traditional-codec video) on one
