@@ -1,3 +1,10 @@
 logs/
 __pycache__/
 *.pyc
+cache/
+# run logging arrays (large; DESIGN.md, Run logging requirements)
+results/per_video/
+results/*/videos/**/*.npz
+# lock files (runs, shards, video records) and smoke-test runs
+*.lock
+results/smoke*/

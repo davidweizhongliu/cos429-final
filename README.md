@@ -14,7 +14,9 @@ This README records each setup and experiment step as we take it, so the work ca
 | `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
 | `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
 | `scripts/tests/` | Slurm checks. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
-| `scripts/evaluation/` | Evaluation jobs (empty so far). |
+| `scripts/evaluation/` | VSI-Bench evaluation: `eval_mage_vl.py` (runner), `vsibench.py` (questions, official prompts and scoring), `eval_mage_vl.slurm` (job). |
+| `results/` | One folder per evaluation run: `run.json`, `shards/` (per-shard predictions and job log), merged `predictions.jsonl` and `summary.json`. |
+| `cache/` | Mage-VL codec preprocessing cache, one folder per video and setting (not tracked). |
 | `logs/` | Slurm output (not tracked). |
 
 ## Setup
@@ -49,6 +51,12 @@ pip install -r <(grep -vE '^flash-attn' Mage/mage_vl/requirements.txt)
 
 # full FFmpeg with native H.264/HEVC decoders (Della's system ffmpeg cannot decode H.264)
 conda install -y -c conda-forge ffmpeg
+
+# to read the VSI-Bench parquet subsets; pinned because codec-video-prep needs numpy<2
+pip install "numpy==1.26.4" "pandas<3" "pyarrow<20"
+
+# PyAV, for the motion-vector records (run logging item 3); bundles its own FFmpeg, used by nothing else here
+pip install "av==18.1.1"
 ```
 
 Check:
@@ -103,6 +111,53 @@ export HF_HOME=/scratch/gpfs/KARTHIKN/$USER/hf_cache
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # compute nodes have no internet
 export USE_HUB_KERNELS=NO                        # otherwise transformers tries to download kernels at load time
 ```
+
+### 6. Evaluate on VSI-Bench
+
+```bash
+# usual way: one command submits the per-video records job (CPU) and then the shards (GPU array), which start only
+# if the records job succeeds. Checks the arguments first; --dry-run prints the sbatch commands without submitting.
+scripts/evaluation/submit_eval.sh --shards 8 --questions debiased --codec-engine dcvc-rt --target-canvas 32
+# GPUs: Della A100s (account karthikn) by default; --pli for PLI's H100s. --gpu-time 00:30:00 runs short shards in
+# gputest (usually starts at once). --no-records-job skips the CPU job; the shards then build missing records.
+
+# or step by step. Per-video records shared by all runs (CPU only; ~6-17 s per video, ~25 MB each; the evaluator
+# builds any that are missing, but that spends GPU-job time):
+sbatch scripts/evaluation/video_records.slurm --questions debiased
+# one job
+sbatch scripts/evaluation/eval_mage_vl.slurm --questions debiased --target-canvas 32
+# or 8 concurrent shards (job array; one GPU each)
+sbatch --array=0-7 scripts/evaluation/eval_mage_vl.slurm --num-shards 8 --questions debiased \
+    --codec-engine dcvc-rt --target-canvas 32
+# progress / merge, no GPU needed (same arguments, plus --merge-only)
+python scripts/evaluation/eval_mage_vl.py --num-shards 8 --questions debiased --codec-engine dcvc-rt \
+    --target-canvas 32 --merge-only
+python scripts/evaluation/vsibench.py results/mage_vl_codec_dcvcrt_tc32_debiased/predictions.jsonl
+```
+
+- `--questions` takes `full`, `debiased`, `pruned` or a `.jsonl`/`.parquet` file; `--ids-file` keeps only listed ids.
+- `--backend codec` (default) with `--codec-engine hevc` (Mage default) or `dcvc-rt`, and `--target-canvas 32/16/8`;
+  or `--backend frames --num-frames N`.
+- Defaults follow the official VSI-Bench setup (prompts, greedy decoding, 16 new tokens) and Mage's
+  `inference_base.py`: codec `--patch 16`; `--max-pixels` 150,000 for codec and the processor's 4,000,000 for
+  frames. Pass `--max-pixels 150000` with frames to match the codec canvas resolution.
+- **Sharding:** `--num-shards N` deals the videos round-robin into N shards; each array task takes
+  `--shard $SLURM_ARRAY_TASK_ID` automatically.
+- **Reruns are safe.** If a job runs out of time or some questions error, submit the exact same command again.
+  Answered questions are skipped, errored ones are retried, and a line cut off by a killed job is dropped. Finished
+  shards exit at once. `--array=3,5` resubmits only those shards. A second copy of a running shard refuses to start.
+  A results folder started with other settings, an edited question file or another model snapshot is refused.
+- Output in `results/<run name>/`:
+  - `shards/predictions.shard{i}of{N}.jsonl`, `shards/summary.shard{i}of{N}.json` and `shards/jobs.jsonl` (one
+    line per job: Slurm IDs, host, GPU, versions, arguments);
+  - `run.json` (the settings);
+  - `videos/<dataset>/<scene>.json` and `.npz`: this run's record per video (canvases, tokens, groups and
+    keyframes, codec timing, every sampled frame's patch scores, selected patches); see DESIGN.md, "Run logging
+    requirements";
+  - `predictions.jsonl` and `summary.json`, written once every question is answered and every video has all its
+    logging files (a rerun rebuilds missing video records without answering again).
+- Shared by all runs: `results/per_video/<dataset>/<scene>/` (video info, macroblock bit cost, motion vectors).
+- Score a full-set run on the debiased subset too with `vsibench.py ... --subset debiased`.
 
 ## Log
 

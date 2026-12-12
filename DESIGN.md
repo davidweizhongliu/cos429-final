@@ -11,15 +11,168 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
 *Last updated 2026-12-12.*
 
-- **Stage:** setup done; Step 1 (manual inspection) not started.
-- **Done:** Mage-VL installs and runs offline on Della (image, frame-sampled and codec video all work). VSI-Bench is
-  downloaded and unzipped. Everything is committed on the `dev` branch (`6b7924b`).
+- **Stage:** first evaluation script written and tested on 12 questions; **no full evaluation has been run**.
+- **Done:** Mage-VL runs offline on Della. VSI-Bench is downloaded and unzipped. `scripts/evaluation/` can answer and
+  score any list of VSI-Bench questions (see [Code](#code)), with either codec engine (`hevc` default or `dcvc-rt`),
+  split into concurrent Slurm array shards, and resubmitted safely after a timeout (idempotent reruns). All tested on
+  the local H100; no Slurm job submitted.
+- **Run logging implemented (2026-12-12):** all 8 per-video items and the per-question fields are recorded; tested
+  on 6 debiased questions (hevc, local H100), the score dump also on DCVC-RT. See the table below and the Journal.
+- **On hold:** full evaluation runs. Three debiased baseline jobs (tc32/16/8; 19471048–50) were submitted and then
+  cancelled before producing any output. **Do not submit full evaluation jobs until the scripts (now including the
+  logging code) are reviewed**, so no run is wasted.
+- **Plan revised 2026-12-12** after review (see Decisions): Mage scores patches by bit cost, so baselines, the
+  "looks the same" check and the keyframe reference changed, and a premise check now comes before Steps 2–3.
 - **Next:**
-  1. Pick a small set of VSI-Bench videos with lots of camera motion, and decide the dev/held-out split (see Open questions).
-  2. Write a Step 1 script: run Mage-VL with the HEVC codec at tc32, save keyframes and the patches picked from
-     in-between frames, count those tokens, and render the outlined-patch videos.
-  3. Run it at tc32, tc16 and tc8.
-- **Blockers:** none.
+  1. Review `scripts/evaluation/` (user), including `video_records.py` and `codec_logging.py`.
+  2. Decide the dev/held-out split (see Open questions).
+  3. (Merged into 4.) `submit_eval.sh` submits the per-video records job (CPU, 8 workers: ~7 min for debiased,
+     ~7 GB) ahead of each evaluation's shards; it is skipped once every video has records. CPU queue estimate on
+     2026-12-12 was ~13 h, so small runs use `--no-records-job`.
+  4. Run the **first baselines** with `submit_eval.sh`, after an explicit go-ahead: six runs, Mage-VL default (bit cost) and Mage-VL DCVC-RT,
+     each at tc32, tc16 and tc8. `eval_mage_vl.py` takes `--codec-engine hevc|dcvc-rt`; the DCVC-RT checkpoints are
+     bundled in the Mage-VL snapshot (`neural_codec/dcvc_rt_{intra,inter}.tar`). Rough sizing with the 2 h limit:
+     `hevc` tc32 fits in one job (~45 min); DCVC-RT tc32 needs ~4 shards (~3.5 h of preparation in total). tc16/tc8
+     sample fewer frames, so they should be faster.
+  5. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos.
+- **Blockers:** review of the evaluation scripts and the logging code.
+
+## Run logging requirements
+
+Every evaluation run must record the following, so that a run never has to be repeated to answer a later question.
+Selection in Mage-VL does not depend on the question, so video-level records are written **once per video per budget
+setting** and cover all of that video's questions. Question-level records are separate and join to them by video ID.
+
+### Per video, once per budget setting (tc32, tc16, tc8, …)
+
+*Revised 2026-12-12.* Items 2 and 3 are the same at every budget, so they are saved **once per video**, not once per
+budget.
+
+1. **Video info.** Video ID, source dataset (ScanNet, ScanNet++ or ARKitScenes), resolution, frame rate and length.
+   *Already in Mage's cache.*
+2. **Bit cost for every block, with frame type.** This replaces "residual energy", since bit cost is what Mage
+   actually scores by. *Already computed by Mage's reader.*
+3. **Motion vectors for every block,** from our own FFmpeg extractor. For each block: position, size, vector,
+   direction (past or future frame) and whether it is intra-coded. Also record whether the encode uses B-frames.
+   *New work.* Needed to fit the homography and the epipole offline.
+4. **Importance score for every in-between patch, including unselected ones.** Lets us re-run any selector offline.
+   Mage computes these but doesn't save them. *New work: add a dump.*
+5. **Selected patches.** Frame, row, column and score for each. *Already in the cache.*
+6. **Groups and keyframes.** Which frames form each group and which frame is its keyframe. *Already in the cache.*
+   This matters more now, because the "already seen" check and the chained homography both work relative to each
+   group's keyframe.
+7. **Actual token and canvas counts.** The real numbers, not assumed from tc, split into keyframe tokens and
+   in-between tokens. Results are plotted against these.
+8. **Timing.** Codec reading and selection (*already in the cache*), plus the vision encoder and the language model
+   timed separately (*new work*).
+
+**Dropped:**
+
+- **Residual energy.** The appearance check now warps the earlier frame and compares pixels. That is computed while
+  running the method, not logged in advance.
+- **A separate intra flag from Mage's reader.** The FFmpeg extractor covers it (item 3).
+
+**New code (implemented 2026-12-12):** the motion-vector extractor (item 3, `video_records.py`), the score dump
+(item 4, `codec_logging.py`) and the split timing (item 8, `eval_mage_vl.py`). Everything else is copied from Mage's
+cache.
+
+### Per question
+
+Question ID, video ID, task type, ground truth, raw output, parsed answer and score, keyed so they join to the video
+records.
+
+### Where each item is recorded (implemented 2026-12-12)
+
+Shared by all runs, once per video: `results/per_video/<dataset>/<scene>/` (`video_records.py`). Per run, once per
+video: `results/<run>/videos/<dataset>/<scene>.json` + `.npz` (`eval_mage_vl.py`). Per question:
+`predictions.jsonl`. File formats are in the docstrings of `video_records.py` and `codec_logging.py`.
+
+| Item | Where | Source / notes |
+|---|---|---|
+| 1. Video info | `per_video/.../video_info.json`, copied into the run's video `.json` | PyAV: resolution, fps, frame count, duration, codec, I/P/B counts, B-frame use. |
+| 2. Bit cost, frame type | `per_video/.../bitcost_mb.npz` | Mage's own reader (`cv_reader_fetch_bitcost`, `mb` grid: what Mage scores H.264 by), **every frame**. 4×4 sub-block bit cost not stored (16× the size; Mage doesn't use it for H.264). Grid is 30×41 for 640×480, as the reader returns it. |
+| 3. Motion vectors, intra, B-frames | `per_video/.../motion_vectors.npz` | FFmpeg `export_mvs` via PyAV, **every frame**: block size, centre, quarter-pel vector, list (−1 past / +1 future); intra map = macroblocks without a vector. Slice-threaded decode (frame threading gave different vectors each run). FFmpeg does not export *which* reference frame of a list a vector uses. |
+| 4. Scores for every sampled patch | Run's video `.npz` (`patch_scores`, `block_scores`, `good`, `selected`, …) | Dumped from inside Mage's selector (`codec_logging.py`); both engines. Checked: rerunning top-k (with DCVC's per-frame cap) on the dump reproduces Mage's selection exactly, and a logged build is identical to an unlogged one. |
+| 5. Selected patches | Run's video `.npz` (`selected_frame/row/col`, `selected_is_keyframe`, `selected_patch_score`, `selected_block_score`, `src_patch_position`) | From the cache entry plus the dump. |
+| 6. Groups and keyframes | Run's video `.json` → `groups[]` | From `meta.json`; keyframe = each group's first frame (after Mage swaps out a bad first frame). |
+| 7. Token and canvas counts | Run's video `.json` → `tokens`, `canvases`; also per question | Counted from the actual model input: `<\|image_pad\|>` total, split by source frame into keyframe / in-between; canvases in the input vs in the cache entry. |
+| 8. Timing | Codec: run's video `.json` → `timing_sec` (build wall time, Mage's per-step timing for hevc). Vision / LM: per question `t_vision`, `t_language_model` | Vision = GPU-synchronised forward hooks on the vision tower; LM = rest of `generate`. Vision timing is per question because the encoder runs for every question. |
+| Per question | `predictions.jsonl` | Adds `video_id`, `parsed_answer` (official first-word rule), token split, `n_canvases`, `t_vision`, `t_language_model`. |
+
+Cache entries built before logging have no score dump; they are deleted and rebuilt on first use. `run.json` now holds
+`logging_version`, so a results folder from before logging is never continued.
+
+## Code
+
+All under `scripts/evaluation/`. Run from the repo root; usage is also in README step 6.
+
+- **`vsibench.py`** — loads questions (`full`, `debiased`, `pruned`, or any `.jsonl`/`.parquet`; optional id list),
+  builds the official prompt, and scores answers exactly like the official lmms-eval task: first word of the output,
+  exact letter match for multiple choice, mean relative accuracy (10 thresholds, 0.50–0.95) for numbers, overall = mean
+  of the 8 tasks with the three relative-direction levels averaged into one. On a partial subset missing some
+  relative-direction levels, the levels present are averaged (the official code has no rule for this; complete
+  configs are unaffected). As a script it scores a predictions file (`--subset debiased` to score only those
+  questions).
+- **`eval_mage_vl.py`** — loads Mage-VL once, sorts questions by video, and answers each with greedy decoding and
+  16 new tokens. Backends: `codec` (`--codec-engine hevc` = Mage default, or `dcvc-rt` = neural codec;
+  `--target-canvas`) or `frames` (`--num-frames`). For `dcvc-rt` the script points Mage at the snapshot's
+  `neural_codec/` folder, because transformers' module cache holds only the `.py` files. DCVC-RT preparation takes
+  ~44 s per new video at tc32 (vs 2–7 s for `hevc`), so a tc32 DCVC-RT pass over 274 debiased videos needs ~3.5 h of
+  preparation: shard it. Defaults follow Mage's `inference_base.py`:
+  - codec `--patch 16`;
+  - `--max-pixels` 150,000 for codec;
+  - for frames, the processor's own 4,000,000, which leaves VSI-Bench's 640×480 frames at full size (32 frames =
+    9,600 visual tokens). With `--max-pixels 150000`, frames are 320×416, as on the codec canvases (4,160 tokens).
+    The frames budget is set on the shared image processor (`size["longest_edge"]`), because the frames path takes
+    no per-call budget.
+
+  The model is pinned to the cached snapshot's commit, which is recorded in `run.json`.
+  - **Sharding:** `--num-shards N` deals the sorted videos round-robin into N shards, so all of a video's questions
+    stay in one shard. `--shard` defaults to `$SLURM_ARRAY_TASK_ID`. An array job without `--num-shards` is refused.
+  - **Idempotent reruns:** the same command can be resubmitted after a timeout or crash.
+    - Answered questions are skipped, by any shard and under any shard count.
+    - Errored questions are retried.
+    - The shard's own file is rewritten atomically at start, which drops old error records and any line cut off by a
+      kill.
+    - A POSIX lock per shard file (works across nodes on GPFS, released when the process dies) stops a duplicate
+      submission from running the same shard twice.
+    - `run.json` fixes the settings of a results folder, so a rerun with different settings is refused. It also
+      records an md5 of the selected questions' content (a question file edited in place is caught) and the model
+      revision (a new snapshot is caught). It is checked and created under a lock, so two launches with different
+      settings can't both claim a new folder.
+    - Mage's codec cache is already safe: each entry is built in a temporary folder and renamed when done.
+  - **Outputs** in `results/<run>/`:
+    - `run.json`: the settings;
+    - `shards/predictions.shard{i}of{N}.jsonl`: one line per question;
+    - `shards/summary.shard{i}of{N}.json`;
+    - `shards/jobs.jsonl`: one line per job, with Slurm IDs, host, GPU, model revision, versions and arguments;
+    - `predictions.jsonl` and `summary.json`: merged and written atomically by whichever shard answers the run's
+      last question. `--merge-only` reports progress per shard (and merges if complete) without loading the model.
+  - Exits non-zero if any question in the shard errored, so the Slurm job shows as failed.
+- **`video_records.py`** — logging items 1–3 for one video, written once to `results/per_video/` and shared by all
+  runs; the evaluator builds missing ones, or precompute on CPU with `--questions debiased`.
+- **`codec_logging.py`** — logging item 4. Inside the evaluator it swaps the `subprocess` module of Mage's codec
+  module for a stand-in that runs the same codec command through this file; there it wraps Mage's selector, runs
+  Mage's own entry point, and writes `epipen_scores.npz` into the cache entry. Unknown codec commands are refused
+  rather than run unlogged.
+- **`video_records.slurm`** — CPU job (`cpu` partition, account `karthikn`, 8 CPUs, 32 GB, 1 h) running
+  `video_records.py` with one video per CPU; takes the evaluator's arguments and ignores the ones it doesn't use.
+- **`submit_eval.sh`** — one command per evaluation, from a login node: checks the arguments and the results
+  folder with `eval_mage_vl.py --merge-only` (this creates `results/<run>/run.json`, claiming the folder for these
+  settings), submits nothing if the run is complete, submits `video_records.slurm` only if some video lacks records,
+  then the shards as a job array with `--dependency=afterok:<records job> --kill-on-invalid-dep=yes` (if the records
+  job fails, Slurm cancels the shards instead of leaving them pending). Options: `--shards N`, `--gpu-time T`,
+  `--pli` (H100s instead of Della A100s), `--no-records-job` (shards build missing records themselves), `--dry-run`.
+  Two jobs rather than one because a Slurm job has one resource request.
+- **`eval_mage_vl.slurm`** — 1 Della A100 (account `karthikn`, `--gres=gpu:a100:1`, no MIG), 4 CPUs, 32 GB, 2 h;
+  jobs of ≤30 min are routed to `gputest` (max 3 running per user). PLI H100s via `submit_eval.sh --pli`. Sets the offline variables and
+  `ONLINE_CODEC_CACHE_DIR=cache/online_codec`. Arguments pass through to `eval_mage_vl.py`; submit with
+  `--array=0-(N-1)` plus `--num-shards N` to shard.
+- **`vsibench.read_predictions`** — reads prediction files tolerantly: it skips cut-off lines, and a successful record
+  for an id beats any error record. Used by both the runner and the scorer.
+- **Test (local H100, 12 debiased questions, tc32):** codec preparation 2–7 s per new video and ~0.1 s when cached;
+  answering ~0.5 s per question; 4,160–4,680 visual tokens per question; all outputs in the expected short form.
+  Estimated full runs: debiased ~45 min, full set ~70 min, at tc32 on one GPU.
 
 ## Project summary
 
@@ -53,12 +206,13 @@ injected into a model with an epipen.
   compression, FlashGaze. GRIC for choosing between homography and epipolar models:
   <https://people.inf.ethz.ch/pomarc/pubs/Repko3DIM05.pdf>
 
-Core loop:
+Core loop (revised 2026-12-12; the original pitch used codec residuals, which are no longer computed):
 
-1. Encode keyframe 1 and keep its patches cached.
-2. Use the existing codec to get motion vectors and residuals from keyframe 1 to frame 2.
-3. Fit a homography with RANSAC.
-4. Apply the homography and work out which patches are new or unseen.
+1. Encode the group's keyframe and keep its patches cached.
+2. Get motion vectors from the video file (FFmpeg) and chain frame-to-frame homographies back to the keyframe.
+3. Fit each homography with RANSAC.
+4. Warp the keyframe (and patches already admitted) with it and compare pixels to find patches that are new or
+   unseen. Bit cost stays the base score.
 5. Encode only the patches we haven't seen before.
 
 ## Plan
@@ -75,20 +229,50 @@ Core loop:
   them to see whether the picked patches show new things or mostly parts of the scene the model has already seen.
 - Repeat at tc16 and tc8. The goal is to see whether we could get tc32-level accuracy at a token budget similar to
   tc16 and tc8.
+- Note: Mage's released code scores patches by **bit cost**, keeps the first frame of each group whole as its keyframe,
+  and selects 2×2 blocks of patches from the other frames (see Technical notes).
+
+### Step 1b. Premise check (before building Steps 2–3)
+
+Bit cost may already discount pure pans. In a clean pan, motion compensation leaves small residuals, and the encoder
+codes neighbouring motion vectors predictively (H.264 skip/direct modes and motion-vector prediction; HEVC merge mode),
+so a whole field of identical vectors also costs few bits. If so, Mage already treats a simple pan as cheap, and the
+overspending is mainly in:
+
+- **parallax**, where vectors vary with depth and cost more;
+- **rotation, roll and zoom**, which block translation can't model, so residuals stay high;
+- **fast motion** beyond the encoder's search range, which gets intra-coded;
+- **gradual drift**: bit cost measures change against the codec's previous frame, while the model's reference is the
+  group's keyframe.
+
+VSI-Bench walkthroughs have plenty of parallax and turning, so the problem probably still exists, but its source may
+differ from what we assumed. Cheap check: on a few development videos, compare each patch's bit cost with how well the
+homography explains it.
+
+- If high-cost **selected** patches are mostly ones the homography explains, the premise holds and Step 2 is the core.
+- If they are mostly **parallax**, Step 3 becomes the main contribution rather than an extension.
 
 ### Step 2. Homography fix (ablation 1)
 
-- Use the motion vectors the video file already stores. For each small block of each frame, they say how far it
-  moved since the previous frame.
+- Use the motion vectors the video file already stores (FFmpeg `export_mvs`). They are enough for fitting the
+  geometry; we don't compute codec residuals.
 - Estimate the camera's motion as a homography with RANSAC: the single warp that explains how most of the frame moved.
 - Only trust the warp if it explains most of the frame, using matches from all over the image. If it doesn't (a
   scene cut, lots of moving objects), keep Mage-VL's original choices for that frame. Check a few warps by eye by
-  overlaying the warped previous frame on the current one.
-- Drop a patch Mage-VL picked only if all four are true:
+  overlaying the warped keyframe on the current frame.
+- **Reference is the group's keyframe.** Mage's keyframe is the first frame of each group, so chain the frame-to-frame
+  homographies back to that keyframe. A homography between consecutive frames isn't enough.
+- **B-frames.** The VSI-Bench files contain B-frames, so some vectors point to future frames. Either handle both
+  directions when chaining, or make a separate no-B-frame encode used only for geometry, with frames aligned to the
+  originals. Geometry doesn't need the same bitstream Mage scores.
+- **Base score is bit cost.** Start from Mage's bit-cost score and zero the score of a selected patch only if all
+  four are true:
   1. **Moved with the camera:** its motion matches the warp closely.
-  2. **Looks the same:** the video file's own record of how well it was predicted says so.
-  3. **Already in view:** following the warp backwards lands inside the earlier frame, not off its edge.
-  4. **Already seen:** the model has seen it, in a keyframe or in an earlier picked patch.
+  2. **Looks the same:** warp the keyframe (and admitted patches) with the chained homography and compare pixels
+     directly with the current patch. This is closer to the question we're asking than any codec residual.
+  3. **Already in view:** following the warp backwards lands inside the keyframe, not off its edge.
+  4. **Already seen:** the content is covered by the group's keyframe or by patches already admitted earlier in the
+     group.
 - Pick the cutoffs for "closely" and "looks the same" on the development videos. Watch videos of what each setting
   would drop, reject settings that drop moving objects or new content, and choose the one with the best accuracy for
   the fewest tokens. Measure distances as fractions of a patch so the cutoffs work at any resolution.
@@ -112,31 +296,40 @@ the epipole, which marks the direction the camera is travelling. Finding it sepa
 
 ### Step 4. Full evaluation
 
-Five versions:
+Versions (revised 2026-12-12; the old "motion term removed" baseline is dropped because Mage's released code has no
+motion term):
 
-1. Mage-VL baseline.
-2. Mage-VL with the motion term removed from its score, so patches are ranked only by how poorly the codec predicted
-   them.
-3. Mage-VL's built-in neural-codec option (DCVC-RT).
-4. Step 2 (homography only).
-5. Step 2 + Step 3 (homography and epipolar).
+1. **Mage-VL default** (bit-cost selection).
+2. **Mage-VL's DCVC-RT option** (neural codec).
+3. *Optional:* **motion-magnitude selector** following the paper's description, to show how badly a naive motion-based
+   score handles camera motion.
+4. **EpiPEN, homography only:** bit cost, with patches that pass the four Step 2 checks zeroed.
+5. **EpiPEN, homography + epipolar:** as 4, and parallax patches also get a lowered score (Step 3).
 
 Optional, if time allows or as future work: FlashGaze and VideoLLaMA3-7B variants.
 
 Run each version two ways:
 
-- **Fixed top-k budget:** the same number of tokens as tc8, tc16 and tc32, with freed slots given to the next-best
-  patches. We want to match the baseline's tc32 accuracy using only tc16 or tc8 amounts of tokens.
+- **Fixed top-k budget:** the same number of tokens as the baseline's tc8, tc16 and tc32 runs (matched to their logged
+  token counts), with freed slots given to the next-best patches. We want to match the baseline's tc32 accuracy using
+  only tc16 or tc8 amounts of tokens.
 - **Flexible budget:** leave freed slots empty, so videos with little new content use fewer tokens instead of being
   filled up to tc32, tc16 or tc8.
 
 Test on held-out VSI-Bench videos, plus Charades if time allows. Report:
 
-- accuracy against the number of tokens used, and tokens saved at the same accuracy;
+- accuracy against the **logged** number of visual tokens (x-axis is actual tokens, not tc), with canvas counts, and
+  tokens saved at the same accuracy;
 - total running time, including our extra processing;
 - results by type of camera motion and by type of question;
 - for every question whose answer changed, which patches were dropped, to see whether we removed something the model
   needed.
+
+### Notes for the report
+
+- The Mage-VL paper describes its patch score as motion-vector magnitude plus residual energy; the released code
+  scores by bit cost (`score_source: bitcost`). We evaluate the released code, and say so.
+- VSI-Bench videos are H.264. Mage's `engine="hevc"` is the name of its traditional-codec path, not the file format.
 
 ## Technical notes
 
@@ -157,6 +350,23 @@ Facts we have checked, so they don't have to be rediscovered.
   `processing_mage_vl.py`, `modeling_mage_vl.py`). The traditional-codec path calls the `cv-preinfer` command from the
   `codec-video-prep` package. `CodecConfig` there has `target_canvas` (default 32) and `engine` (default `hevc`, or the
   `CODEC_ENGINE` env var).
+- **How Mage-VL's codec path selects patches** (checked on cached output for ARKitScenes `41069025` at tc32):
+  - It reads the original VSI-Bench file directly (no re-encode) with `cv_reader_fast`, a compiled reader in
+    `codec-video-prep` with its own bundled FFmpeg libraries.
+  - **Patches are scored by bit cost** (`score_source: bitcost`): how many bits the encoder spent on each block. Motion
+    vectors are not used in the default path.
+  - It samples 256 frames uniformly (tc32), shifting samples off codec I-frames (`avoid_keyframes`), and resizes to
+    320×416, a 20×26 grid of 16-px patches.
+  - Frames are split into groups by a "readiness" rule. **The first frame of each group is kept whole** (520 patches)
+    — this is Mage's keyframe, not the codec's I-frame. Other frames in the group contribute selected **2×2 blocks** of
+    patches, ranked by bit cost.
+  - Each group fills 4 canvases. tc32 gave **9 groups → 36 canvases, 18,720 patches, 4,680 visual tokens** (2×2
+    merge), so `target_canvas` is a target, not an exact budget. Token counts must be logged, not assumed.
+  - The cache folder per video and setting holds `meta.json` (video metadata, sampling, groups, per-step timing),
+    `src_patch_position.npy` (frame, row, column of every canvas patch), `frame_ids.npy` (sampled frames) and the
+    canvas images.
+  - VSI-Bench videos contain B-frames, so motion vectors can point to future frames.
+- **numpy must stay below 2** (`codec-video-prep` requires it): use pandas<3 and pyarrow<20 with numpy 1.26.4.
 - **Reported accuracy.** The Mage-VL README reports **64.3** on VSI-Bench for Mage-VL-4B (Qwen3-VL-4B: 53.3). It does
   not say which codec settings or VSI-Bench version that used.
 - **VSI-Bench.** `full` config: 5,130 questions, 288 scenes, all videos present. Question types: object size (953),
@@ -172,8 +382,13 @@ Facts we have checked, so they don't have to be rediscovered.
   `full` or `debiased`)? Check the Mage paper before comparing in Step 1.
 - **Scoring.** VSI-Bench mixes multiple-choice and numeric answers. Use the benchmark's official metrics (accuracy for
   multiple choice, mean relative accuracy for numbers).
-- **Which motion vectors.** Do we read motion vectors from the original VSI-Bench files, or from the re-encode that
-  `cv-preinfer` makes? They need to match the patches Mage-VL scores.
+- **B-frames for geometry.** The VSI-Bench files contain B-frames (frames 1 and 19 of `arkitscenes/41069025` are B;
+  other videos not yet checked). Decide: chain homographies using both vector directions, or make a separate
+  no-B-frame encode used only for geometry, with frames aligned to the originals. Either way, map the geometry onto
+  Mage's sampled frame IDs and 320×416 patch grid.
+- **Default settings.** Mage's config sets codec `patch` 14 and leaves the canvas pixel budget at 4,000,000;
+  `inference_base.py` passes 16 and 150,000 (what our script uses, and what the cache above was built with). Confirm
+  before running baselines.
 
 ## Decisions
 
@@ -181,12 +396,124 @@ Facts we have checked, so they don't have to be rediscovered.
   wheels exist only up to 2.10.
 - **2026-12-11** Leave out flash-attn: no prebuilt wheel for torch 2.9 or later, and Mage-VL doesn't need it.
 - **2026-12-11** Mage and VSI-Bench are git submodules; VSI-Bench videos stay out of git.
+- **2026-12-12** Score with the official VSI-Bench prompts and metrics, so numbers compare with published ones.
+- **2026-12-12** No full evaluation job is submitted without an explicit go-ahead. Short tests (`--limit`) on the local
+  H100 are fine.
+- **2026-12-12** Every evaluation run must meet the [run logging requirements](#run-logging-requirements).
+- **2026-12-12** Run the Step 1b premise check (bit cost vs. homography explanation) before building Steps 2–3; its
+  result decides whether Step 2 or Step 3 is the core contribution.
+- **2026-12-12** Baselines: Mage-VL default (bit cost), DCVC-RT, optional motion-magnitude selector. The "motion term
+  removed" baseline is dropped (no such term in the released code).
+- **2026-12-12** Don't compute codec residuals. "Looks the same" = warp the keyframe with the chained homography and
+  compare pixels. Bit cost stays the base score; FFmpeg motion vectors are used only for geometry.
+- **2026-12-12** "Already seen" is measured against the group's keyframe plus patches already admitted in the group,
+  with homographies chained back to that keyframe.
+- **2026-12-12** Plot accuracy against logged visual tokens (and log canvas counts), not tc values.
+- **2026-12-12** First baselines: Mage-VL default (bit cost) and DCVC-RT, each at tc32, tc16 and tc8.
+- **2026-12-12** Evaluation jobs are sharded by video (Slurm job arrays) and must be idempotent. Resubmitting the same
+  command after a timeout or crash skips answered questions and retries errored ones. A results folder is tied to one
+  set of settings (`run.json`).
 
 ## Journal
 
 ### 2026-12-12
 
 - Started this design doc from the project plan.
+- Looked at VSI-Bench sources and subsets: the tiny (400) and 560-question subsets from the paper are not published;
+  VSI-Bench-Debiased (2,362 questions, 274 videos) is, as the `debiased` config.
+- Wrote `scripts/evaluation/` (runner, official prompts and scoring, Slurm job). Installed pandas and pyarrow; pinned
+  them so numpy stays at 1.26.4. Tested on 12 debiased questions on the local H100.
+- Submitted tc32/16/8 debiased baselines, then cancelled them at the user's request before any output: the scripts need
+  review and the runs must log the items in [Run logging requirements](#run-logging-requirements).
+- Found that Mage scores patches by bit cost, keeps the first frame of each group whole, and gave 36 canvases at tc32;
+  its reader gives no motion vectors or residuals, so those need our own extractor.
+- Plan revised after review: added the Step 1b premise check (bit cost may already discount pure pans, leaving
+  parallax, rotation/zoom, fast motion and drift as the real overspend); replaced the baselines; dropped residuals in
+  favour of warped-pixel comparison; reference is the group keyframe via chained homographies; plot against logged
+  tokens. Logging item 2 now records bit cost instead of residual energy; item 6 adds canvas counts.
+- Per-video logging list revised again (user): 8 items; new code is only the motion-vector extractor, the score dump
+  and the split timing; everything else is copied from Mage's cache.
+- First baselines fixed: Mage-VL default (bit cost) and DCVC-RT, each at tc32/tc16/tc8 (six runs).
+- Added `--codec-engine hevc|dcvc-rt` to `eval_mage_vl.py`. The first DCVC-RT try failed ("bundled generator not
+  found"): transformers copies only `.py` files into its module cache, so `neural_codec/` was missing. Fixed by
+  passing `dcvc.pkg_dir` = snapshot's `neural_codec/`. Local H100 test, 2 debiased questions at tc32: 0 errors,
+  3,640 visual tokens (`hevc` gave 4,160–4,680 in the earlier 12-question test), preparation 44 s for the new video.
+- Added sharding via Slurm job arrays, with idempotent reruns (see [Code](#code)). Local H100 test, 12 debiased
+  questions at tc32 in 2 shards, all passed:
+  - a simulated kill (an error record plus a cut-off line) was cleaned up, and the rerun redid only that question;
+  - a duplicate copy of a running shard refused to start;
+  - the last shard merged the run, and overall was 44.8, the same as the unsharded test;
+  - rerunning after completion did nothing;
+  - changing to 4 shards redid nothing;
+  - a different tc in the same folder was refused, and so was an array job without `--num-shards`.
+- Fixed four issues from Astra's review of the evaluator:
+  1. **Settings race:** two simultaneous launches with different settings could both claim a new results folder.
+     `run.json` is now checked and created under a lock. Test: 5 trials of simultaneous tc8 + tc32 launches; each
+     time exactly one claimed the folder and the other was refused.
+  2. **Frames ignored `--max-pixels`:** the budget is now applied via the image processor's `size["longest_edge"]`.
+     The default is now per backend, as in `inference_base.py`. Test: 9,600 tokens at the default vs 4,160 at
+     150,000; the codec path was unchanged at 4,680.
+  3. **Resume didn't identify inputs:** `run.json` now holds an md5 of the selected questions' content and the model
+     revision, and loading is pinned to that revision. Test: editing a ground truth in place was refused on rerun.
+  4. **Partial subsets scored NaN:** they no longer do when a relative-direction level is missing; the levels present
+     are averaged. Complete configs are unchanged.
+
+  Also replaced the old "Core loop", which still used codec residuals, with the revised warped-pixel version.
+  Astra's remaining point stands: the run logging requirements are not implemented yet, so full evaluations stay on
+  hold.
+- Fixed two edge cases for a local model folder (`--model /path`); the default `microsoft/Mage-VL` is unaffected:
+  1. **Edits inside the folder went undetected on resume:** the recorded revision was only the path. It is now
+     `<path>@files-md5:<hash>`, where the hash covers every file's relative path, size and modification time
+     (`.git`/`__pycache__` skipped). Stat-based, not a content hash of the weights, so copying the folder also
+     changes it. Test: stable on rerun; editing, adding or removing a file each changed it.
+  2. **`--codec-engine dcvc-rt` crashed:** the path was passed to `snapshot_download` as a repo id
+     (`HFValidationError`). The folder is now used as its own snapshot, with a clear error if `neural_codec/` is
+     missing. Test (model loading stubbed): the hub ID and the snapshot given as a folder both resolve to the same
+     `neural_codec/`.
+- **Implemented the run logging requirements** (all 8 per-video items and the per-question fields; table under
+  [Run logging requirements](#run-logging-requirements)). New: `video_records.py`, `codec_logging.py`; PyAV 18.1.1
+  installed in the `mage` env (README step 2). Tests, all on the login node / local H100, outputs in scratch:
+  - **Score dump, hevc and DCVC-RT** (scene0011_00, tc32): the logged build is identical to Mage's unlogged one
+    (`src_patch_position`, groups, `input_ids`); rerunning top-k on the dumped block scores (with DCVC's per-frame
+    cap) reproduces Mage's keep masks exactly; keep masks match `src_patch_position` (16,640 patches); keyframes
+    match each group's first frame. An entry cached before logging was detected and rebuilt.
+  - **Motion vectors:** PyAV's frame-threaded decoding exported a different number of vectors each run
+    (3,296,049–3,296,350 for scene0011_00); slice-threaded and single-threaded decoding both give 3,295,988,
+    field-for-field identical across runs, so the extractor uses slice threading. Frame types from PyAV and from
+    Mage's reader agree on all 2,374 frames.
+  - **Per-video records:** 6–17 s and 10–25 MB per video (2.4k–5.5k frames); debiased set ≈ 274 videos ≈ 1 h CPU,
+    ~7 GB.
+  - **End to end:** 6 debiased questions (3 videos), hevc tc32: all answered; keyframe + in-between tokens = total
+    (1,170 + 3,510 = 4,680, 36 canvases); first question's vision time 0.45 s (warm-up), then ~0.09 s, LM ~0.3–0.5 s.
+  - `results/per_video/` and `results/*/videos/**/*.npz` added to `.gitignore`.
+- Fixed three issues from a review of the logging code, plus two found while fixing them:
+  1. **A run counted as complete with video records missing** (only the `.json` was checked, and only reported).
+     Complete now requires every answered video's `.json`, `.npz` (codec) and shared records; a rerun rebuilds a
+     missing record (prepare only, no answering) for videos whose questions are all answered. Test: deleted one
+     `.npz` and one video's shared records → `--merge-only` refused "complete"; the rerun rebuilt both, answered
+     nothing again (still 6 lines), and completed.
+  2. **Build timing could be lost** (written after Mage published the cache entry). The launcher now writes
+     `epipen_build.json` inside the build folder, so it is published with the entry; an entry missing it is rebuilt.
+     Test: deleted the timing file of a cached entry → rebuilt, timing present (4.56 s) and copied into the record.
+  3. **`.gitignore` missed the `.npz` files** (they sit one folder deeper); now `results/*/videos/**/*.npz`, checked
+     with `git check-ignore`.
+  4. (Found while fixing.) The progress line's elapsed time reused a timer that was reset for every question.
+  5. (Found while testing `submit_eval.sh`.) A `--target-canvas` that is not a multiple of 4 passed every check and
+     would only have failed inside the GPU job; now refused when arguments are parsed.
+- Added `video_records.slurm` (CPU job; `video_records.py --workers`, default `$SLURM_CPUS_PER_TASK`) and
+  `submit_eval.sh` (records job, then the shards, dependent on it). Tests: a 3-worker build gave field-for-field the
+  same arrays as the serial build; `--dry-run` in four cases (records complete → shards only; records missing →
+  records job + dependent 4-shard array; run complete → nothing; bad arguments → nothing); `sbatch --test-only`
+  accepted both job scripts. Nothing submitted.
+- Fixed a recovery case from a second review: a per-video records folder with one file missing could never be
+  rebuilt (a rename cannot replace a non-empty folder). `video_records.build` now works under a per-video POSIX lock:
+  re-check, build, remove the incomplete folder, publish. Tests: removed only `motion_vectors.npz` → rebuilt, identical
+  to the original; two processes building the same new video at once → one folder, no leftovers.
+- GPU jobs moved from PLI (H100, `pli_x`) to Della's A100s (account `karthikn`) at the user's request; PLI stays
+  available with `submit_eval.sh --pli`. Queue estimates (`sbatch --test-only`, 2026-12-12 ~04:00): Della ≤30 min →
+  `gputest`, start at once; Della 2 h → ~Dec 20; PLI 2 h → ~Dec 13; CPU job → ~13 h at any time limit. Added
+  `--gpu-time` and `--no-records-job` to `submit_eval.sh`. All earlier timings were measured on the H100; A100 runs
+  will be slower, and timing comparisons (item 8) should stay within one GPU type (`jobs.jsonl` records the GPU).
 
 ### 2026-12-11
 
