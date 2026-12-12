@@ -398,7 +398,7 @@ def log_job(out_dir: Path, args, model: MageVL, n_mine: int, n_todo: int):
         "slurm_job": os.environ.get("SLURM_JOB_ID"), "slurm_array_job": os.environ.get("SLURM_ARRAY_JOB_ID"),
         "host": platform.node(), "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
         "started": time.strftime("%Y-%m-%d %H:%M:%S"), "n_shard_questions": n_mine, "n_todo": n_todo,
-        "model_revision": getattr(model.model.config, "_commit_hash", None),
+        "model_revision": args.model_revision,  # what loading is pinned to (config._commit_hash is None in transformers 5)
         "torch": torch.__version__, "transformers": transformers.__version__,
         "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
     }

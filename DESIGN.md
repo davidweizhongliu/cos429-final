@@ -164,6 +164,14 @@ All under `scripts/evaluation/`. Run from the repo root; usage is also in README
   job fails, Slurm cancels the shards instead of leaving them pending). Options: `--shards N`, `--gpu-time T`,
   `--pli` (H100s instead of Della A100s), `--no-records-job` (shards build missing records themselves), `--dry-run`.
   Two jobs rather than one because a Slurm job has one resource request.
+- **`submit_queue.sh <queue file>`** + **`queue_next.slurm`** — runs a list of evaluations one after another from a
+  single command. Each call skips complete runs, submits the first incomplete one with `submit_eval.sh`, and queues
+  `queue_next.slurm` with `--dependency=afterany:<that run>`; that job calls `submit_queue.sh` again (next run, or the
+  same run resubmitted if incomplete; stops after 3 attempts). State in `results/queues/<name>.log`. Runs under a
+  per-queue lock; records each evaluation before its follow-up and repairs a missing follow-up; checks queue capacity
+  first (retry in 15 min if full); a second call while a follow-up job is queued does nothing. Needed because gputest allows 25 queued jobs per user and the six
+  baselines have 72 shards. The follow-up job takes a GPU only to be routed to gputest (CPU queue ~13 h).
+  `queues/baselines_debiased.txt`: the six first baselines (hevc 8 shards, DCVC-RT 16 shards, 30-min shards).
 - **`eval_mage_vl.slurm`** — 1 Della A100 (account `karthikn`, `--gres=gpu:a100:1`, no MIG), 4 CPUs, 32 GB, 2 h;
   jobs of ≤30 min are routed to `gputest` (max 3 running per user). PLI H100s via `submit_eval.sh --pli`. Sets the offline variables and
   `ONLINE_CODEC_CACHE_DIR=cache/online_codec`. Arguments pass through to `eval_mage_vl.py`; submit with
@@ -505,6 +513,48 @@ Facts we have checked, so they don't have to be rediscovered.
   same arrays as the serial build; `--dry-run` in four cases (records complete → shards only; records missing →
   records job + dependent 4-shard array; run complete → nothing; bad arguments → nothing); `sbatch --test-only`
   accepted both job scripts. Nothing submitted.
+- **Smoke test on Slurm (job 19475028, 2 shards, Della A100-SXM4-80GB, `gputest`), DCVC-RT tc32, first 20 debiased
+  questions (8 ARKitScenes videos), `--no-records-job`:** both shards started within a minute and finished in ~4 min;
+  20/20 answered, 0 errors; 8/8 videos with all logging files; keyframe + in-between tokens = total on every question.
+  On the A100: DCVC-RT preparation 18–60 s per video (mean ~38 s), per-video records 3–15 s, answering ~0.6 s per
+  question (vision ~0.12 s, LM ~0.47 s). 28–32 canvases (3,640–4,160 tokens). One video's dump has 255 of 256 sampled
+  frames: Mage's own grouping left the last sampled frame out of every group, so it never reached the selector.
+  Fixed after it: `jobs.jsonl` recorded `model_revision: None` (transformers 5 leaves `config._commit_hash` unset); it
+  now records the pinned revision. Shard logs are now named `mage-eval-<array job>_<task>.out` (were per-task job IDs).
+  Sizing for the full debiased DCVC-RT tc32 run (274 videos, 2,362 questions) on A100s: ~3 h of preparation +
+  ~40 min of records (none if precomputed) + ~25 min answering ≈ 4 h of GPU time; 8 shards ≈ 30–35 min each.
+- Added `submit_queue.sh` / `queue_next.slurm` and `queues/baselines_debiased.txt` (user: one command, runs chained).
+  Tested with stand-in `sbatch`/`squeue`: complete run skipped, next run + follow-up submitted, a second call refused
+  while the follow-up was queued, an incomplete run resubmitted by the follow-up and stopped after 3 attempts, an
+  all-complete queue reported as done; real dry run of the baselines queue; `sbatch --test-only` on the follow-up job.
+- Fixed two submission-safety bugs in `submit_queue.sh` from a review, plus a capacity check it suggested:
+  1. **Simultaneous calls could both submit** (check and submit were not locked). The whole check → submit → record
+     sequence now runs under a per-queue POSIX lock (`with_lock.py`, works across nodes on GPFS).
+  2. **A failed follow-up submission lost the evaluation** (state was written only after both). The evaluation is now
+     recorded right after it is submitted, the follow-up separately; a later call attaches a follow-up to a queued
+     evaluation that has none instead of submitting another evaluation.
+  3. **Capacity:** before submitting a run it counts all queued jobs (array tasks individually) and needs room for the
+     shards plus the follow-up (25 by default); otherwise it schedules a retry in 15 min.
+  Also: `QUEUE_LOCK_HELD` would have been inherited by follow-up jobs (sbatch exports the environment), letting them
+  skip the lock; `queue_next.slurm` now clears it. Tests with stand-in `sbatch`/`squeue`: two simultaneous starts → one
+  evaluation, the other refused; failed follow-up → evaluation recorded, restart attached a follow-up and submitted no
+  new evaluation; 20 other jobs queued → delayed retry, which submitted the run once there was room.
+- Fixed two more `submit_queue.sh` edge cases from a further review:
+  1. **Cancelled follow-up:** restarting after cancelling the follow-up (its evaluation still queued) submitted the
+     evaluation again. Now, whenever the last evaluation is queued and no follow-up is active, it attaches a new
+     follow-up, whatever the earlier records say.
+  2. **Full queue (25/25):** the follow-up/retry job itself could not be submitted. Inside a follow-up job it now waits
+     for a free slot up to `QUEUE_WAIT_SEC` (480 s); from a terminal it doesn't wait. If none frees it stops with
+     "restart the queue by hand", leaving the state unchanged.
+  Tests with stand-in `sbatch`/`squeue`: cancelled follow-up → new follow-up attached, still one evaluation; 25/25
+  from a terminal → message, exit 1, no submissions, no state; 25/25 in a follow-up with a slot freeing after 20 s →
+  retry submitted; 25/25 with nothing freeing → message after the wait, no state. Earlier scenarios re-run.
+- **Unintended real submission (my error):** my "dry run" check put `--dry-run` after the queue file, which the
+  script ignored, so it really submitted the baselines queue: evaluation job 19476814 (HEVC tc32, 8 shards) and
+  follow-up 19476815, at 04:07. Left running pending the user's decision. Fixed: `--dry-run` is now accepted before
+  or after the queue file, and any other option or extra argument is an error (tested with stand-in `sbatch`: no calls).
+- `.gitignore` now ignores all of `results/` (user's call; nothing there was ever committed). It replaces the
+  separate per_video, npz, smoke and queues patterns.
 - Fixed a recovery case from a second review: a per-video records folder with one file missing could never be
   rebuilt (a rename cannot replace a non-empty folder). `video_records.build` now works under a per-video POSIX lock:
   re-check, build, remove the incomplete folder, publish. Tests: removed only `motion_vectors.npz` → rebuilt, identical

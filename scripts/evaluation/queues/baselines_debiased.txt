@@ -1,0 +1,9 @@
+# First baselines (DESIGN.md, Status → Next): Mage-VL default (hevc, bit cost) and DCVC-RT, each at tc32/16/8, on the
+# debiased set. One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+# Shard counts keep every shard well under gputest's 30-min limit on an A100 (DESIGN.md, Journal 2026-12-12).
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --codec-engine hevc --target-canvas 8
+--no-records-job --shards 16 --gpu-time 00:30:00 --questions debiased --codec-engine dcvc-rt --target-canvas 32
+--no-records-job --shards 16 --gpu-time 00:30:00 --questions debiased --codec-engine dcvc-rt --target-canvas 16
+--no-records-job --shards 16 --gpu-time 00:30:00 --questions debiased --codec-engine dcvc-rt --target-canvas 8

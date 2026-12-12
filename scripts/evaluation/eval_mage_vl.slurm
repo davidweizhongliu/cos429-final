@@ -26,7 +26,7 @@
 #SBATCH --gres=gpu:a100:1
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
-#SBATCH --output=logs/%x-%j.out
+#SBATCH --output=logs/%x-%A_%a.out
 
 set -euo pipefail
 

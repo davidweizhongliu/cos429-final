@@ -115,6 +115,10 @@ export USE_HUB_KERNELS=NO                        # otherwise transformers tries 
 ### 6. Evaluate on VSI-Bench
 
 ```bash
+# several runs one after another, one command (queue file: one run's submit_eval.sh arguments per line). Each run is
+# submitted when the previous one ends; incomplete runs are resubmitted (up to 3 times). Stop: scancel --name=queue-<name>
+scripts/evaluation/submit_queue.sh scripts/evaluation/queues/baselines_debiased.txt
+
 # usual way: one command submits the per-video records job (CPU) and then the shards (GPU array), which start only
 # if the records job succeeds. Checks the arguments first; --dry-run prints the sbatch commands without submitting.
 scripts/evaluation/submit_eval.sh --shards 8 --questions debiased --codec-engine dcvc-rt --target-canvas 32
