@@ -11,31 +11,23 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
 *Last updated 2026-12-12.*
 
-- **Stage:** first evaluation script written and tested on 12 questions; **no full evaluation has been run**.
+- **Stage (2026-12-12):** the six first baselines are done (debiased; HEVC and DCVC-RT at tc32/16/8; scores in the
+  Journal) and uploaded to the public HF dataset `dl3533/cos429` under `baselines/` (README there describes the
+  files). Future method runs go in sibling folders. Shared `results/per_video/` (3 GB) is not uploaded.
 - **Done:** Mage-VL runs offline on Della. VSI-Bench is downloaded and unzipped. `scripts/evaluation/` can answer and
   score any list of VSI-Bench questions (see [Code](#code)), with either codec engine (`hevc` default or `dcvc-rt`),
-  split into concurrent Slurm array shards, and resubmitted safely after a timeout (idempotent reruns). All tested on
-  the local H100; no Slurm job submitted.
+  split into concurrent Slurm array shards, and resubmitted safely after a timeout (idempotent reruns).
+  `submit_queue.sh` chains whole runs on Della's gputest (A100s); it ran the six baselines unattended.
 - **Run logging implemented (2026-12-12):** all 8 per-video items and the per-question fields are recorded; tested
   on 6 debiased questions (hevc, local H100), the score dump also on DCVC-RT. See the table below and the Journal.
-- **On hold:** full evaluation runs. Three debiased baseline jobs (tc32/16/8; 19471048–50) were submitted and then
-  cancelled before producing any output. **Do not submit full evaluation jobs until the scripts (now including the
-  logging code) are reviewed**, so no run is wasted.
 - **Plan revised 2026-12-12** after review (see Decisions): Mage scores patches by bit cost, so baselines, the
   "looks the same" check and the keyframe reference changed, and a premise check now comes before Steps 2–3.
 - **Next:**
-  1. Review `scripts/evaluation/` (user), including `video_records.py` and `codec_logging.py`.
-  2. Decide the dev/held-out split (see Open questions).
-  3. (Merged into 4.) `submit_eval.sh` submits the per-video records job (CPU, 8 workers: ~7 min for debiased,
-     ~7 GB) ahead of each evaluation's shards; it is skipped once every video has records. CPU queue estimate on
-     2026-12-12 was ~13 h, so small runs use `--no-records-job`.
-  4. Run the **first baselines** with `submit_eval.sh`, after an explicit go-ahead: six runs, Mage-VL default (bit cost) and Mage-VL DCVC-RT,
-     each at tc32, tc16 and tc8. `eval_mage_vl.py` takes `--codec-engine hevc|dcvc-rt`; the DCVC-RT checkpoints are
-     bundled in the Mage-VL snapshot (`neural_codec/dcvc_rt_{intra,inter}.tar`). Rough sizing with the 2 h limit:
-     `hevc` tc32 fits in one job (~45 min); DCVC-RT tc32 needs ~4 shards (~3.5 h of preparation in total). tc16/tc8
-     sample fewer frames, so they should be faster.
-  5. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos.
-- **Blockers:** review of the evaluation scripts and the logging code.
+  1. Decide the dev/held-out split (see Open questions).
+  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos.
+  3. New method runs: add a queue file under `scripts/evaluation/queues/`, run it with `submit_queue.sh` (after an
+     explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`, next to `baselines/`.
+- **Blockers:** none.
 
 ## Run logging requirements
 
@@ -555,6 +547,11 @@ Facts we have checked, so they don't have to be rediscovered.
   or after the queue file, and any other option or extra argument is an error (tested with stand-in `sbatch`: no calls).
 - `.gitignore` now ignores all of `results/` (user's call; nothing there was ever committed). It replaces the
   separate per_video, npz, smoke and queues patterns.
+- **Baselines (debiased) done**, queue `baselines_debiased` submitted 04:11, all 6 runs complete by ~07:45 (every
+  follow-up handed over from a compute node; no retries, no resubmits). Each run: 2,362 questions, 0 errors, 0
+  unparsed answers, 274 videos with record json + npz; 274 per-video records. Overall (VSI-Bench score):
+  HEVC tc32/16/8 = 54.3 / 51.3 / 44.6; DCVC-RT tc32/16/8 = 54.7 / 51.2 / 46.6. Mean visual tokens ≈ 4.2k / 2.1k /
+  1.05k. Mean prepare s/question: HEVC ~0.4, DCVC-RT ~4.2. Per-task scores in `results/*/summary.json`.
 - Fixed a recovery case from a second review: a per-video records folder with one file missing could never be
   rebuilt (a rename cannot replace a non-empty folder). `video_records.build` now works under a per-video POSIX lock:
   re-check, build, remove the incomplete folder, publish. Tests: removed only `motion_vectors.npz` → rebuilt, identical
