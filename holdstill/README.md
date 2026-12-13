@@ -31,3 +31,28 @@ Not ported: `submit_queue.sh` / `queue_next.slurm`, which work around Della's `g
 
 GPU types: `a6000` (default), `a100`, `a40`, `l40`, `a5000`, `rtx_3090`. A plain `--gres=gpu:1` can land on an RTX
 2080 Ti (11 GB), which is too small. Timings are logged per question, so keep runs you compare on one GPU type.
+
+## The method (code in this folder)
+
+Drops Mage-VL tokens (2x2 blocks) that show content the model has already seen and that moved only because the camera
+moved. Development videos only (`splits/dev_videos.txt`); Mage itself is not changed.
+
+| File | Role |
+|---|---|
+| `geometry_encode.py` | re-encodes each video (x264, no B-frames, 1 reference) and extracts frame t-1 -> t motion vectors (`results/geometry/`) |
+| `homography.py` | Step 2 geometry: one RANSAC homography per frame from the codec vectors, chained between sampled frames (`results/homography/`) |
+| `fundamental.py` | Step 3: per-frame F from the codec vectors (MAGSAC++), fitted lazily where Step 2's motion check fails |
+| `redundancy.py` | the decision: seen map + seen / looks-the-same / moved-with-the-camera checks per picked patch |
+| `config.py` | all thresholds (final preset "B5-0" + Step 3) |
+| `check_redundancy.py` | runs the method on Mage's real selections and writes tokens, review sheets, timings |
+| `test_redundancy.py` | synthetic tests (final method and Step 2 alone) |
+| `plot_geometry.py`, `plotstyle.py`, `make_split.py` | figures, plot style, the dev / held-out split |
+
+Run from the repo root with the mage env:
+
+    python holdstill/geometry_encode.py --videos-file holdstill/splits/dev_videos.txt --workers 12 --threads 4
+    python holdstill/homography.py --videos-file holdstill/splits/dev_videos.txt --workers 24
+    python holdstill/test_redundancy.py
+    python holdstill/check_redundancy.py --workers 24 --tag final --compare step3=false
+
+Experiments that were tried and not kept are in `../archive/` (see its README).
