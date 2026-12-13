@@ -49,17 +49,26 @@ def group_rows(frame_ids, specs, good_all) -> tuple[dict, list, list]:
     return groups, rows, processed
 
 
-def fetch_native(video: str, rows: list, native_hw) -> dict:
+def fetch_native(video: str, rows: list, native_hw, request_ids=None) -> dict:
     """frame_id -> native-resolution BGR frame, for every keyframe and every frame to be measured, from Mage's own
-    reader (reader fix on), so the frame numbering is Mage's."""
+    reader, so the frame numbering is Mage's.
+
+    request_ids: None with the reader fix (only the frames needed are read). Without it (the released reader), Mage's
+    full sampled list: in target-only mode the reader replaces a frame it has no bit cost for with the previous
+    *requested* frame, so asking for exactly Mage's list reproduces the copies Mage shows (mage_greys_checked then
+    verifies every frame against Mage's own pixels)."""
     from codec_selector.codec_patch_gop.video_processor import cv_reader_fetch_bitcost
 
     want = sorted({r["frame_id"] for r in rows if r["status"] in ("ok", "keyframe")})
-    items = cv_reader_fetch_bitcost(video, want, bitcost_grid="mb", export_pixels=1,
+    ask = sorted({int(x) for x in request_ids}) if request_ids is not None else want
+    if not set(want) <= set(ask):
+        raise RuntimeError("homography: frames to measure are not among the requested frames")
+    items = cv_reader_fetch_bitcost(video, ask, bitcost_grid="mb", export_pixels=1,
                                     out_w=native_hw[1], out_h=native_hw[0]) if want else []
     native = {int(it["frame_idx"]): it["pixels"] for it in items}
-    if sorted(native) != want:
+    if not set(want) <= set(native) or (request_ids is None and sorted(native) != want):
         raise RuntimeError("homography: the reader did not return the requested native frames")
+    native = {f: native[f] for f in want}
     for fid, px in native.items():
         if px.shape[:2] != native_hw:
             raise RuntimeError(f"homography: native frame {fid} is {px.shape[:2]}, expected {native_hw}")

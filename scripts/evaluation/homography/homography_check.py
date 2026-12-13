@@ -1,11 +1,12 @@
 #!/usr/bin/env python
-"""Check a homography build against the reader-fixed build of the same video and settings (DESIGN.md, Decisions
+"""Check a homography (or EpiPEN) build against the plain build of the same video and settings (DESIGN.md, Decisions
 2026-12-12, "Step 2, second Codex review": invariants).
 
-The two entries have the same folder name (Mage's cache key ignores our flags): the homography one under
-<cache>/reader_fix/homography/<tag>/, the baseline under <cache>/reader_fix/.
+The two entries have the same folder name (Mage's cache key ignores our flags): the method's under
+<cache>/reader_fix/<method>/<tag>/ with the baseline under <cache>/reader_fix/ (reader-fixed runs), or under
+<cache>/<method>/<tag>/ with the baseline under <cache>/ (released-reader runs, 2026-12-13).
 
-Checked: same sampled frames, groups (group_specs exact except its float statistics, rtol 1e-5) and keyframes, same canvas count and number of non-padding canvases; the score
+Checked: the same reader mode in both builds; same sampled frames, groups (group_specs exact except its float statistics, rtol 1e-5) and keyframes, same canvas count and number of non-padding canvases; the score
 dump's frame order and good mask identical, original scores equal up to float rounding between machines (1e-3); the demotion's baseline replay equals the baseline
 build's actual selection; keyframes never demoted, scores unchanged outside the demotion mask; measure mode:
 identical selection (src_patch_position).
@@ -41,14 +42,19 @@ def same_specs(a, b) -> bool:
 
 def check(entry: Path) -> list[str]:
     entry = Path(entry)
-    base = entry.parents[2] / entry.name  # <cache>/reader_fix/<entry>
+    # <cache>/reader_fix/<entry> for reader-fixed builds; <cache>/<entry> (Mage as released) for released-reader builds
+    base = entry.parents[2] / entry.name
     if not (base / "meta.json").exists():
-        return [f"no reader-fixed baseline entry at {base} (build it with --mode none)"]
+        return [f"no baseline entry at {base} (build it with --mode none, or the plain evaluation run)"]
     problems = []
 
     def expect(ok, what):
         if not ok:
             problems.append(what)
+
+    rf = [json.loads((e / "epipen_build.json").read_text()).get("reader_fix", False)
+          if (e / "epipen_build.json").exists() else None for e in (entry, base)]
+    expect(rf[0] is not None and rf[0] == rf[1], f"reader mode differs from the baseline entry's (reader_fix {rf})")
 
     mh, mb = (json.loads((e / "meta.json").read_text()) for e in (entry, base))
     expect(mh["sampled_frames"] == mb["sampled_frames"], "sampled frames differ")

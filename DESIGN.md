@@ -24,7 +24,14 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   | `readerfix` baseline (held-out) | 55.91, 4,301 tokens | 50.50, 2,128 tokens | 47.61, 1,065 tokens |
   | Homography, fixed | 56.22, +0.30 [−0.68, +1.20] | 50.11, −0.38 [−1.36, +0.51] | 47.43, −0.17 [−1.35, +1.15] |
   | Homography, flexible | 56.05, +0.14 [−0.69, +0.96], −4.7% tokens | 51.60, **+1.11 [+0.32, +1.89]**, −2.4% tokens | 47.27, −0.34 [−1.02, +0.37], −1.5% tokens |
-  | Full EpiPEN, fixed / flexible | built and tested, not run (Phase B awaiting go-ahead; Next 6) | | |
+  | Full EpiPEN, fixed | 55.80, −0.11 [−1.35, +1.00] | 51.33, +0.83 [−0.54, +2.19] | 48.14, +0.54 [−0.91, +2.18] |
+  | Full EpiPEN, flexible | 55.40, −0.51 [−1.52, +0.35], **−7.5% tokens** | 50.39, −0.10 [−0.97, +0.72], −4.7% tokens | 47.29, −0.32 [−1.18, +0.62], −3.6% tokens |
+
+  **EpiPEN reading (2026-12-13, Journal "EpiPEN Phase B done"):** the flexible budget drops 3.6–7.5% of visual
+  tokens with no measurable accuracy change; at tc32 it keeps 99.1% of `readerfix`'s score (97.3% at the interval's
+  low end). All three flexible point estimates are slightly negative, so a small loss is not ruled out. Step 3
+  reaches 1.5–2× the blocks of Step 2. Against the homography alone, tc16 has two intervals excluding 0 in opposite
+  directions (fixed +1.21, flexible −1.21), mirroring Step 2's own tc16 results; treated as noise.
 
   Reading: the homography alone reaches few blocks (2–7% of in-between picks), so at a fixed budget it changes
   nothing measurable; leaving the demoted blocks out costs no measurable accuracy at 1.5–4.7% fewer tokens. The tc16
@@ -76,13 +83,16 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
      pass. Step 3 adds 2,039–2,301 demotions to Step 2's 2,045–3,406 per video, and replaced baseline picks go from
      128–286 to 291–454. It runs in 22–30 s per video (101 s before). Whether those demotions are real parallax or
      chance matches is end-of-project analysis (10% of them sit at the ±32 edge); no Phase A gate (user, Decisions).
-  6. **Ready for Phase B (awaiting go-ahead):** `submit_queue.sh epipen/epipen_debiased.txt` runs fixed tc32/16/8
-     (`--homography epipen`), then flexible tc32/16/8 (`--flexible epipen`, added 2026-12-13), on the held-out
-     videos. Tested locally end to end (Journal "Flexible EpiPEN wired in"); `submit_eval.sh --dry-run` of both
-     kinds of line is fine (the dry run already claimed the two tc32 results folders).
+  6. **EpiPEN Phase B done (2026-12-13):** all six runs (fixed and flexible, tc32/16/8; 1,928 questions each, 0
+     errors), results in the table above. Uploaded to `epipen/` on HF with 12 comparisons; README updated.
   7. End of project: the Step 3 analysis (overlays, best shifts, low-parallax frames) and the Step 1b premise check.
-- **Uncommitted:** the Step 3 code, `hyperparameters.{py,yaml}` and `scripts/evaluation/epipen/` are untracked; the
-  homography and evaluation edits since commit `7a89093` are unstaged.
+  8. **After Phase B finishes** (user, 2026-12-13): rename `holdstill/` (or only its `splits/` + `make_split.py`;
+     undecided, the folder is also Hellen's ionic setup) to `data_split/`. Not before: the queue's shards read
+     `holdstill/splits/heldout_ids.txt`. Needs `eval_mage_vl.py` to compare `run.json` on question content
+     (`questions_md5`) rather than the `ids_file` path, or every held-out run would be refused on resume or merge;
+     update the ~14 files that mention the path.
+- **Committed:** the Step 3 code and everything before it is on `dev` and pushed (`d237fcf`, `5b8e0b4`); Phase B runs
+  that code.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -745,7 +755,12 @@ Facts we have checked, so they don't have to be rediscovered.
   32 px) collapsed on the first build: about 12 parallax matches per frame make the percentile track single wrong
   matches (median range 280 px, most of the line). Accepted cost: parallax beyond 32 px is missed. The parallax
   shifts are still logged. Since every video is resized to the same grid, the range is the same share of the frame
-  for every video.
+  for every video. Why 32 (Journal "Fixed range estimated"): it is the one-block margin of the first design, reused
+  as the range. On that build, the best D of Step 3's demotions was the same near and far (median 7.5–8.9 whether
+  the shift was ≤ 8 px or > 128 px). Chance matches over ~300 positions would look like that, which argues for a
+  short range; the end-of-project overlays will check it. 32 is not derived from how large the parallax is, which
+  depends on camera motion and depth: it is a manual choice, like the ceiling of 12 (Decisions, "How the
+  hyperparameters are described in the report").
 - **2026-12-13** (user; *range superseded by the entry above*) Step 3's search range is set per frame from the parallax observed in that frame (95th
   percentile of the shifts of matches that fit F but not H, plus a margin; see the next entries for the settings),
   rather than one fixed range or the whole epipolar line. A whole-line search mostly adds chance matches
@@ -936,6 +951,50 @@ Facts we have checked, so they don't have to be rediscovered.
   **500**, ceiling **12** grey levels (`FROZEN_DEMOTE` in `homography_demotion.py`). The same values as the
   withdrawn ones. On the development videos no entry fails the separation or block-count fallback and every Otsu
   cutoff (≥ 15.1 on either transform) is above 12, so in effect: demote in-view non-keyframe blocks with D ≤ 12.
+- **2026-12-13** (user) **How the hyperparameters are described in the report.** Two values are chosen manually,
+  not derived, and both change results:
+  - the **ceiling of 12 grey levels**, from the development videos' D distributions and demotion overlays.
+  - the **search range of ±32 grid px**, from one development build's shift diagnostics; one block width.
+
+  Neither used answers or accuracy, and both were frozen before the held-out runs. The analysis behind 12 has
+  magic numbers of its own: the 10 / 30 inlier bins, the percentiles used as reference points, the candidates
+  10 / 12 / 15 / 20 and the 7 frames checked by eye.
+  - **Hand-set guards that never fired** (footnote): minimum separation 0.5, minimum eligible blocks 500,
+    `align_max_grey` 10, `max_condition` 1e12, `min_w` 1e-6. On the held-out runs (219 videos × tc32/16/8) the
+    ceiling set the cutoff in all 657 builds: Otsu ≥ 33.1, separation ≥ 0.61, eligible blocks ≥ 1,031.
+  - **Defaults and conventions:** SIFT settings, ratio 0.8 (Lowe), H 3.0 px with 2000 iterations and 0.995
+    confidence (OpenCV defaults), the bootstrap settings, greedy decoding.
+  - **Derived:** F 2.40 px (from 3.0 px; σ is assumed through 3.0, not measured), Step 3 reusing Step 2's cutoff,
+    the 1 px step, 4 minimum matches.
+  - **Mage's own:** blocks, patch, tc, frames, grouping, top-k.
+
+  Report wording: "The ceiling (12 grey levels) and search range (±32 px) were chosen manually on the development
+  videos by inspecting D distributions and demotion overlays, without using answers or accuracy, and frozen before
+  the held-out runs. At 12, about 5% of blocks under poorly constrained homographies fall below the cutoff. We did
+  not run a sensitivity analysis over either value."
+
+  The "5%" is the 5th percentile of D under fits with fewer than 10 inliers: 11.8 on the 55 development videos,
+  13.0 on the first 14. It is an intuition, not a significance level or a confidence interval, because that group
+  is defined by an arbitrary bin and is not the same as new content.
+- **2026-12-13** (user) **Released-reader runs.** The four method variants are also run on Mage-VL as released:
+  homography only and full EpiPEN, each with the fixed and the flexible budget. They start from the released HEVC
+  build (no `--reader-fix`, so Mage's copied frames are included) instead of `readerfix`. Their purpose is a
+  comparison with Mage's official baseline, not a replacement for the main runs: the report explains the copied-frame
+  bug and why the main runs use the reader fix.
+  - **Scope:** tc32 only, on the held-out questions, with settings unchanged (`hyperparameters.yaml`). Queue:
+    `scripts/evaluation/released/released_debiased.txt`.
+  - **Comparison:** each run against `mage_vl_codec_hevc_tc32_debiased` (`compare_runs.py`).
+  - **How it works:** the method asks the reader for Mage's whole sampled frame list, so the released reader makes
+    the same copies Mage saw (`fetch_native(request_ids=...)`), and the method measures exactly the frames Mage
+    shows.
+  - **Not deduplication:** EpiPEN compares each frame only with its keyframe, so it demotes a copied frame only
+    where its content is already in the keyframe.
+  - **Where the outputs go:** entries go under `<cache>/homography|epipen/<tag>/`, beside the released baseline, not
+    under `reader_fix/`. Run names have no `readerfix`.
+  - **Reader check:** `homography_check` and `token_drop` refuse an entry whose reader differs from its baseline's.
+  - **Tests:** a local test (6 held-out questions, all 4 variants) reproduced the released run's answers and
+    tokens. Flexible drops equaled the demoted baseline picks, and keyframe tokens were unchanged. Rebuilding
+    `readerfix` entries with the new code gave byte-identical results.
 
 ## Journal
 
@@ -1524,6 +1583,31 @@ Facts we have checked, so they don't have to be rediscovered.
 - **Phase B of EpiPEN launched** by the user (`submit_queue.sh scripts/evaluation/epipen/epipen_debiased.txt`; first
   run job 19553704, 16 shards). First shards: no errors; 75 of 142 questions after 7.6 min (the first 25 took
   5.5 min, including model loading), so a tc32 shard takes roughly 12–15 min, within the 30-min limit.
+- **EpiPEN Phase B done.** The queue ran all six runs unattended (04:22–~07:30; 1,928 questions each, 0 errors).
+  Paired bootstrap over videos, against `readerfix` on the held-out questions:
+
+  | tc | Fixed | Flexible | Flexible tokens (`readerfix` → EpiPEN) |
+  |---|---|---|---|
+  | 32 | 55.80, −0.11 [−1.35, +1.00] | 55.40, −0.51 [−1.52, +0.35] | 4,301 → 3,978 (−7.5%) |
+  | 16 | 51.33, +0.83 [−0.54, +2.19] | 50.39, −0.10 [−0.97, +0.72] | 2,128 → 2,028 (−4.7%) |
+  | 8 | 48.14, +0.54 [−0.91, +2.18] | 47.29, −0.32 [−1.18, +0.62] | 1,065 → 1,026 (−3.6%) |
+
+  Against the homography alone: fixed −0.41 [−1.31, +0.44] / +1.21 [+0.03, +2.39] / +0.71 [−0.33, +1.86]; flexible
+  −0.65 [−1.48, +0.13] / −1.21 [−2.18, −0.13] / +0.02 [−0.97, +1.01], with 2.9% / 2.3% / 2.1% fewer tokens (tc32/16/8).
+  The two tc16 intervals point in opposite directions and mirror Step 2's tc16 results (fixed −0.38, flexible
+  +1.11); EpiPEN itself sits at `readerfix`'s level at tc16. Per source against `readerfix`, only ARKitScenes tc16
+  flexible excludes 0 (−1.10 [−1.96, −0.16]; one of 9). Reach: 11.1% / 7.1% / 5.4% of in-between picks replaced
+  (Step 2: 7.2% / 3.9% / 2.6%). Flexible tc32 savings by source: ScanNet 11.0%, ARKitScenes 6.7%, ScanNet++ 3.8%.
+  Cost: EpiPEN build median 42 / 24 / 14 s per video (Step 3 21 / 11 / 6 s), so fixed-run prepare 4.9 / 2.8 / 1.8 s
+  per question. User's framing: even taking the tc32 point estimate as a true loss, 99.1% of `readerfix`'s accuracy
+  is kept at 7.5% fewer tokens (97.3% at the interval's low end).
+  Comparisons in `results/comparisons/` (`epipen_vs_readerfix`, `epipen_flexible_vs_readerfix`,
+  `epipen_vs_homography`, `epipen_flexible_vs_flexible`, each tc). Uploaded: six runs to `epipen/` (474 / 466 / 458
+  and 458 ×3 files, no lock files) and the comparisons to `epipen/comparisons/`; HF README gained EpiPEN rows, a
+  "What it shows" update and an EpiPEN section (commit `61e0128`).
+  Also computed (not uploaded): every run against DCVC-RT (`results/comparisons/*_vs_dcvcrt_tc*_heldout.json`).
+  Homography flexible is token-matched to DCVC-RT at every tc (+0.7% / +0.0% / +0.1%) at +1.13 / −0.53 / +0.28
+  points, no interval excluding 0.
 - **Greedy decoding enforced** (Codex review): `do_sample` was read from the YAML but not recorded in `run.json`.
   `eval_mage_vl.py` now refuses any value but false (Decisions). Tested: with `do_sample: true` in a temporary
   YAML edit the parser refuses; YAML restored.

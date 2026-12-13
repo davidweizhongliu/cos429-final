@@ -76,13 +76,13 @@ def parse_args():
                         "--disable_target_only switch, so no sampled frame is replaced by a copy of an earlier one "
                         "(see baselines/reader_fix.py)")
     p.add_argument("--homography", choices=("measure", "demote", "epipen"),
-                   help="EpiPEN Step 2 (<repo>/homography/homography_demotion.py; needs --reader-fix). demote: the frozen "
+                   help="EpiPEN Step 2 (<repo>/homography/homography_demotion.py; hevc; normally with --reader-fix, without it on Mage's released reader). demote: the frozen "
                         "Phase B settings (homography_demotion.FROZEN_DEMOTE); measure: geometry and cutoffs logged, "
                         "Mage's selection unchanged; epipen: full EpiPEN, Step 2 + Step 3 (<repo>/EpiPEN/, frozen "
                         "settings of hyperparameters.yaml)")
     p.add_argument("--flexible", nargs="?", const="homography", choices=("homography", "epipen"),
-                   help="flexible budget (flexible/token_drop.py; needs --reader-fix, not with --homography): the "
-                        "reader-fixed baseline's picks, minus the demoted ones, dropped as whole 2x2 blocks before "
+                   help="flexible budget (flexible/token_drop.py; hevc, not with --homography): the plain build's picks "
+                        "(reader-fixed with --reader-fix, else Mage as released), minus the demoted ones, dropped as whole 2x2 blocks before "
                         "the vision encoder. The demotion is read from the video's existing entry of the same tc: "
                         "homography (the default; Step 2, built by the --homography demote run) or epipen (Step 2 + "
                         "Step 3, built by the --homography epipen run)")
@@ -109,8 +109,10 @@ def parse_args():
         p.error("--reader-fix applies only to --backend codec --codec-engine hevc (DCVC-RT has no copied frames)")
     args.homography_settings = None
     if args.homography:
-        if not args.reader_fix:
-            p.error("--homography needs --reader-fix (it is built on the corrected reader)")
+        if args.backend != "codec" or args.codec_engine != "hevc":
+            p.error("--homography applies only to --backend codec --codec-engine hevc")
+        # Normally with --reader-fix (the method's runs); without it, on Mage's released reader, for the comparison
+        # with Mage as released (DESIGN.md, "Released-reader runs").
         hd = codec_logging.homography_module()
         if args.homography == "demote" and hd.FROZEN_DEMOTE is None:
             p.error("--homography demote: the settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
@@ -122,9 +124,10 @@ def parse_args():
                 hd.FROZEN_DEMOTE if args.homography == "demote" else {"mode": "measure"})
     args.flexible_settings = None
     if args.flexible:
-        if not args.reader_fix or args.homography:
-            p.error("--flexible needs --reader-fix and is not combined with --homography (it drops from the "
-                    "reader-fixed baseline's canvases)")
+        if args.backend != "codec" or args.codec_engine != "hevc" or args.homography:
+            p.error("--flexible applies only to --backend codec --codec-engine hevc and is not combined with "
+                    "--homography (it drops from the plain build's canvases: reader-fixed with --reader-fix, else "
+                    "Mage's released build)")
         hd = codec_logging.homography_module()
         if hd.FROZEN_DEMOTE is None:
             p.error("--flexible: the Step 2 settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")

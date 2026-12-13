@@ -82,7 +82,10 @@ class Demotion:
         good_all = [not frame_is_bad(f) for f in self.frames]
         self.groups, rows, processed = frames_step.group_rows(frame_ids, specs, good_all)
         t0 = time.perf_counter()
-        native = frames_step.fetch_native(self.video, rows, native_hw)
+        # Released reader (no reader fix): read Mage's whole sampled list, so the native frames carry the same copies
+        # as Mage's frames and the method measures what Mage shows (DESIGN.md, "Released-reader runs").
+        released = os.environ.get(READER_FIX_ENV) != "1"
+        native = frames_step.fetch_native(self.video, rows, native_hw, request_ids=frame_ids if released else None)
         self.timing["fetch_native_sec"] = time.perf_counter() - t0
         geometry.empty_measurements(rows, layout["blocks_hw"])
         t0 = time.perf_counter()
@@ -169,8 +172,8 @@ def install(P, settings: dict, video: str, patch: int, state_cls=Demotion, norma
     so the score dump wraps this and records Mage's original scores. EpiPEN passes its own state class (Step 2, then
     Step 3) and settings normalizer."""
     global _STATE
-    if os.environ.get(READER_FIX_ENV) != "1":
-        raise RuntimeError("homography: needs a reader-fixed build (copied frames would corrupt the geometry)")
+    # Runs on reader-fixed builds (the method's main runs) and on the released reader (comparison with Mage as
+    # released; on_groups then reads Mage's whole sampled list so its native frames carry Mage's copies).
     state = state_cls(normalize(settings), video, patch)
 
     prepare = P.prepare_frames

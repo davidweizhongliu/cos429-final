@@ -169,11 +169,12 @@ class CodecLog:
         self.homography = None
         self.cache_subdir = Path(READER_FIX_CACHE) if self.reader_fix else None
         if homography:
-            if not self.reader_fix:
-                raise ValueError("codec_logging: the homography demotion needs the reader fix")
             hd = method_module(homography)
             self.homography = hd.normalize_settings(homography)
-            self.cache_subdir = Path(READER_FIX_CACHE) / hd.CACHE_DIR / hd.settings_tag(self.homography)
+            # Reader-fixed: <root>/reader_fix/<method>/<tag>/; released reader: <root>/<method>/<tag>/. Either way the
+            # baseline entry the check compares with is two levels up (homography_check.py).
+            base = Path(READER_FIX_CACHE) if self.reader_fix else Path()
+            self.cache_subdir = base / hd.CACHE_DIR / hd.settings_tag(self.homography)
         self.mod.subprocess = _SubprocessProxy(self.reader_fix, self.homography)
         self._checked = set()  # homography entries that passed the baseline check in this process
         self._original = self.mod.process_codec_video
@@ -210,7 +211,7 @@ class CodecLog:
 
                 problems += epipen_check.check(out_dir)
             if problems:
-                raise RuntimeError(f"codec cache entry {out_dir} fails the check against its reader-fixed baseline: "
+                raise RuntimeError(f"codec cache entry {out_dir} fails the check against its baseline entry: "
                                    + "; ".join(problems))
             self._checked.add(out_dir)
         self.last = {"video": video_url, "out_dir": out_dir, "built": built}
@@ -381,8 +382,8 @@ def main():
         homography, rest = json.loads(rest[1]), rest[2:]
         if engine != "hevc":
             sys.exit("codec_logging: the homography demotion applies only to hevc")
-        if READER_FIX_FLAG not in rest:
-            sys.exit("codec_logging: the homography demotion needs the reader fix")
+        # With or without the reader fix: without it (Mage as released), the method reads Mage's whole sampled list
+        # so its frames carry Mage's copies (homography_demotion.on_groups).
     if engine == "hevc":
         _run_hevc(rest, homography)
     elif engine == "dcvc-rt":

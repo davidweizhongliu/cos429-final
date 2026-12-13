@@ -28,6 +28,7 @@ dropped. Before use, every in-between token on the canvases must be a baseline p
 (`baseline_selected`), else the call fails.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -230,6 +231,11 @@ class TokenDrop:
         entry = c["out_dir"].parent / self.source_folder / self.source_tag / c["out_dir"].name
         if not (entry / hd.NPZ_FILE).exists():
             raise FileNotFoundError(f"token_drop: no {self.source_folder} entry {entry}")
+        # The source entry sits beside the plain build (reader-fixed or released); both must use the same reader.
+        rf = [json.loads((e / "epipen_build.json").read_text()).get("reader_fix", False)
+              if (e / "epipen_build.json").exists() else None for e in (entry, c["out_dir"])]
+        if rf[0] is None or rf[0] != rf[1]:
+            raise RuntimeError(f"token_drop: {entry} and {c['out_dir']} were built with different readers ({rf})")
         by_frame, decision = demotion_by_frame(entry, self.source_tag, self.expected_settings)
         c["decision"] = decision
         c["source_entry"] = entry
