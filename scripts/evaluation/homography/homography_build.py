@@ -118,7 +118,7 @@ def main():
     print(f"{len(args.video_list)} video(s) x tc {args.tc}, mode {args.mode}, shard {args.shard}/{args.num_shards}"
           f" -> {out}", flush=True)
     if args.check or args.inspect:
-        codec_logging.homography_module()  # puts homography/ on sys.path
+        codec_logging.homography_tools()
         import homography_check
         import homography_inspect
     n_err = 0

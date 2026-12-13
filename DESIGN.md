@@ -11,6 +11,27 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
 *Last updated 2026-12-13.*
 
+- **Big picture (2026-12-13).** Our own methods form a 2×2: method (homography only = Step 2; full EpiPEN = Step 2 +
+  epipolar Step 3) × budget (**fixed**: demoted blocks' slots refilled with the next bit-cost blocks, same tokens;
+  **flexible**: demoted blocks dropped before the vision encoder, fewer tokens). Every cell is compared with the
+  `readerfix` baseline at the same tc on the 219 held-out videos (1,928 questions), paired bootstrap over videos.
+  Released HEVC and DCVC-RT are context only (copied-frame finding, where Mage stands); no further runs of them.
+- **Results so far** (overall score, difference to `readerfix` with 95% interval; tokens = mean visual tokens per
+  question; Journal "Phase B done", "Flexible tc32 done", "Flexible tc16 done"):
+
+  | Run | tc32 | tc16 | tc8 |
+  |---|---|---|---|
+  | `readerfix` baseline (held-out) | 55.91, 4,301 tokens | 50.50, 2,128 tokens | 47.61, 1,065 tokens |
+  | Homography, fixed | 56.22, +0.30 [−0.68, +1.20] | 50.11, −0.38 [−1.36, +0.51] | 47.43, −0.17 [−1.35, +1.15] |
+  | Homography, flexible | 56.05, +0.14 [−0.69, +0.96], −4.7% tokens | 51.60, **+1.11 [+0.32, +1.89]**, −2.4% tokens | 47.27, −0.34 [−1.02, +0.37], −1.5% tokens |
+  | Full EpiPEN, fixed / flexible | to build (Step 3) | | |
+
+  Reading: the homography alone reaches few blocks (2–7% of in-between picks), so at a fixed budget it changes
+  nothing measurable; leaving the demoted blocks out costs no measurable accuracy at 1.5–4.7% fewer tokens. The tc16
+  flexible gain is the only overall interval excluding 0 among the six method comparisons, goes against the fixed
+  tc16 result and is not repeated at tc32 or tc8, so it is treated as unconfirmed (a rerun would settle it). All six
+  runs are uploaded (`homography/`, `flexible/`). User's reading: a promising direction; the size of the
+  saving depends on how much Step 3 can demote safely.
 - **Stage (2026-12-12):** nine baselines are done (debiased): HEVC and DCVC-RT as released, plus HEVC with frame
   reading corrected (`readerfix`), each at tc32/16/8 (scores in the Journal). All are in the public HF dataset
   `dl3533/cos429` under `baselines/` (its README describes the files and the copied-frame bug). Future method runs go
@@ -40,9 +61,10 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   3. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
-  4. **Flexible budget:** `--flexible` (token drop before the vision encoder), tc32 held-out run submitted
-     2026-12-13 (job 19543607; expected 5.5% fewer visual tokens). Then compare with `readerfix` tc32
-     (`compare_runs.py`) and upload under `flexible/`.
+  4. **Flexible budget:** done at tc32/16/8 (table above), uploaded under `flexible/` with its comparisons.
+     Optional: rerun flexible tc16 to check its +1.11.
+  5. **Step 3 (full EpiPEN)** is the next design work, informed by the Step 1b check; it reuses the fixed and
+     flexible machinery unchanged.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -112,7 +134,8 @@ Cache entries built before logging have no score dump; they are deleted and rebu
 
 ## Code
 
-All under `scripts/evaluation/`. Run from the repo root; usage is also in README step 6. Scripts every run uses sit
+Method code lives in top-level folders named after the method (`homography/` now; Step 3 alongside); everything
+that runs, checks and scores it is under `scripts/evaluation/` (user, 2026-12-13). Run from the repo root; usage is also in README step 6. Scripts every run uses sit
 directly in `scripts/evaluation/`; what only one family of runs uses (queue files, checks) goes in its own subfolder:
 `baselines/` now, `homography/`, `epipen/` etc. as they come.
 
@@ -127,8 +150,18 @@ directly in `scripts/evaluation/`; what only one family of runs uses (queue file
   `.npz` the demotion's arrays prefixed `h_`. Queue file: `homography_debiased.txt` (Phase B, tc32/16/8). Before any
   homography entry is used (built or reused), `codec_logging.py` runs `homography_check.check` against the stored
   reader-fixed entry and refuses it on any failure (the question errors, the shard fails); all 822 baseline entries
-  (274 videos × tc32/16/8) exist.
-  - `homography_demotion.py`: the method, run inside Mage's build. `codec_logging.py` passes
+  (274 videos × tc32/16/8) exist. *Layout (2026-12-13, user):* the method itself lives at the repo root in
+  **`homography/homography_demotion.py`**; `scripts/evaluation/homography/` holds only what runs and checks it
+  (build, check, inspect, Phase A job, queue file). `codec_logging.homography_module()` imports the method from the
+  root folder; `codec_logging.homography_tools()` also puts the evaluation tools on the path.
+  - Repo-root `homography/` (split into one module per step, 2026-12-13): `homography_settings.py` (constants,
+    decided and frozen settings, cache tag), `homography_frames.py` (step 1: groups, keyframes, native frames,
+    frame-numbering check), `homography_geometry.py` (steps 2-3: SIFT match, MAGSAC++ fit, Mage's grid, in view, D),
+    `homography_cutoff.py` (step 4: Otsu, fallbacks, ceiling, demotion mask), `homography_selection.py` (step 5:
+    demoted scores, baseline replay, recording), `homography_output.py` (step 6: final checks and the two files;
+    file formats in its docstring). `homography_demotion.py` ties them together and re-exports the names the
+    evaluation scripts use (`hd.FROZEN_DEMOTE`, `hd.settings_tag`, …).
+  - `homography_demotion.py` (repo root `homography/`): the method, run inside Mage's build. `codec_logging.py` passes
     `--epipen-homography <settings>` to its launcher, which installs it before the score dump wraps the selector (the
     dump keeps Mage's original scores). Wraps `prepare_frames` (keeps Mage's frames), `build_readiness_groups`
     (after grouping, before any selection: native frames from Mage's reader, SIFT/MAGSAC++, in view, D, Otsu,
@@ -152,7 +185,7 @@ directly in `scripts/evaluation/`; what only one family of runs uses (queue file
   `run.json` holds `flexible` (source tag and the demote settings). Video records get `flexible` (decision, tokens
   and canvases before/after) and `.npz` arrays `f_kept_positions` / `f_dropped_positions` (frame, row, col per
   patch, as fed to the model); each question gets `n_flexible_dropped_tokens`. Queue file: `flexible_debiased.txt`
-  (tc32 only).
+  (tc32, tc16, tc8).
   - `token_drop.py`: `install(processor, source_tag)` wraps four helpers of Mage's codec processor module
     (`process_codec_video`, `drop_padding_canvases`, `codec_image_processor_outputs`,
     `codec_positions_for_processor`) and drops the baseline picks that the frozen Step 2 rule demotes, as whole 2×2
@@ -1059,6 +1092,48 @@ Facts we have checked, so they don't have to be rediscovered.
   the demote entry; keyframe tokens and canvases unchanged; all 6 answers equal the readerfix run's.
 - Submitted the flexible tc32 run on the held-out videos (`submit_queue.sh flexible/flexible_debiased.txt`; job
   19543607, 8 shards).
+- Added tc16 and tc8 to `flexible_debiased.txt` (user: run them even if null); the queue's follow-up job picks them
+  up after tc32. Their demote entries exist for all 219 held-out videos.
+- **Flexible tc32 done** (job 19543607, ~00:55; 1,928 questions, 0 errors). Against `readerfix` tc32 on the same
+  questions (`results/comparisons/flexible_vs_readerfix_tc32_heldout.json`): overall 55.91 → 56.05, **+0.14
+  [−0.69, +0.96]**, with **4.7% fewer visual tokens** per question (4,301 → 4,098; ScanNet −7.4%, ARKitScenes −4.3%,
+  ScanNet++ −1.8%; the 5.5% estimate was over tokens, not questions). By source: ARKitScenes +1.37 [−0.18, +2.96],
+  ScanNet −0.20, ScanNet++ −0.25. 262 questions changed score (fewer than the fixed budget's 325). Reading: the
+  demoted blocks can be left out without measurable loss; the saving is small. Mean vision-encoder time 0.129 →
+  0.125 s and language-model time 0.465 → 0.468 s per question: no measurable speed-up (shards ran on mixed A100
+  types, so timings compare only roughly).
+- **Flexible tc16 done** (queue run 2, 1,928 questions, 0 errors; `results/comparisons/flexible_vs_readerfix_tc16_heldout.json`):
+  overall 50.50 → 51.60, **+1.11 [+0.32, +1.89]**, 2.4% fewer visual tokens (2,128 → 2,077). By source: ScanNet
+  +1.41 [−0.04, +2.93], ScanNet++ +1.05 [−0.89, +2.99], ARKitScenes +0.51 [−0.40, +1.56]. 230 questions changed
+  score. The first interval to exclude 0, but: one of five method comparisons at that point (six with tc8; with
+  six, one such interval by chance has roughly a one-in-four probability), the fixed budget at tc16 went the other way (−0.38), and tc32, which drops
+  more, gave only +0.14; no mechanism identified for a gain from dropping 2.4% of tokens. Treated as unconfirmed;
+  reported with its interval and the number of comparisons. A rerun of flexible tc16 would settle it.
+- **Flexible tc8 done** (queue run 3, 0 errors; `results/comparisons/flexible_vs_readerfix_tc8_heldout.json`):
+  47.61 → 47.27, **−0.34 [−1.02, +0.37]**, 1.5% fewer visual tokens (1,065 → 1,049). By source: ARKitScenes +0.23,
+  ScanNet −0.34, ScanNet++ −1.07 [−2.21, −0.04] (a by-source interval excluding 0 in the other direction, of the
+  same chance kind as tc16's). 206 questions changed score. Over tc32/16/8 the flexible budget is +0.14 / +1.11 /
+  −0.34: no consistent direction.
+- Uploaded the three flexible runs to `dl3533/cos429` under `flexible/` (458 files each, no lock files) and their
+  comparisons under `flexible/comparisons/`; added a "Flexible budget" section to its README (mechanism, results,
+  the tc16 caveat, extra record fields).
+- **Moved the method to `homography/homography_demotion.py`** at the repo root (user: method code at the top level,
+  `scripts/evaluation/` only runs and checks it). Updated the imports in `codec_logging.py` (`homography_module()`
+  now loads from the root folder; new `homography_tools()` for check/inspect), `homography_check.py`,
+  `homography_inspect.py`, `homography_build.py` and `flexible/token_drop.py`, plus docstrings and help text.
+  Checked: settings tags unchanged (`measure-9e914ac8d6`, `demote-08ad25174a`), so every cache entry and
+  `run.json` still matches (`--merge-only` on the homography and flexible runs: complete, no refusal);
+  `homography_check.py` passes on a Phase B entry; a fresh plain + demote build of arkitscenes/41069025 at tc8
+  into a scratch cache went through Mage's build subprocess with the moved module, check OK (test lines removed
+  from `results/homography_builds/`).
+- **Split `homography_demotion.py` into one module per step** (user: each step its own helper, one file tying them
+  together; layout in Code). A pure refactor; the cache tags hash the settings, not the code, so behaviour had to
+  stay identical. Checked against reference builds made with the old code first: 3 development videos
+  (arkitscenes/41125760 portrait, scannet/scene0030_02, scannetpp/1ada7a0617) × tc32/8 × measure/demote, 12
+  entries, built into scratch caches on the same machine: every array of `epipen_homography.npz`, the JSON
+  except timing values (key order included) and Mage's own selection files and score dump are identical; all 12
+  pass `homography_check`. Tags unchanged; `homography_inspect.py`, `homography_check.py` and `token_drop.py` import
+  and run. Test lines removed from `results/homography_builds/`.
 
 
 ### 2026-12-11

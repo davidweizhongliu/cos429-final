@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "homography"))  # the method: <repo>/homography/
 import homography_demotion as hd  # noqa: E402
 
 SCORE_ATOL = 1e-3  # as baselines/reader_fix.py's dense check

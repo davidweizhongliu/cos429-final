@@ -19,7 +19,7 @@ flag alone (an inherited value is removed), so `reader_fix` in `epipen_build.jso
 False, from before the option existed); an entry whose value differs from the run's is refused.
 
 Homography demotion (`install(processor, reader_fix=True, homography=settings)`, EpiPEN Step 2; see
-homography/homography_demotion.py): the launcher gets `--epipen-homography <settings json>` and installs the
+<repo>/homography/homography_demotion.py): the launcher gets `--epipen-homography <settings json>` and installs the
 demotion inside Mage's pipeline before the score dump wraps the selector (so the dump keeps Mage's original
 scores). Entries go under `<cache root>/reader_fix/homography/<mode>-<settings hash>/`; they also need the
 demotion's own files, and an entry whose recorded settings differ from the run's is refused. Before an entry is
@@ -61,14 +61,28 @@ READER_FIX_CACHE = "reader_fix"  # subfolder of the codec cache root for --reade
 HOMOGRAPHY_FLAG = "--epipen-homography"  # launcher option (not cv-preinfer's): settings json for the demotion
 
 
+HOMOGRAPHY_METHOD_DIR = Path(__file__).resolve().parents[2] / "homography"  # the method (repo-root homography/)
+HOMOGRAPHY_TOOLS_DIR = Path(__file__).resolve().parent / "homography"  # its evaluation tools (check, build, inspect)
+
+
+def _on_path(folder: Path):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+
 def homography_module():
-    """homography/homography_demotion.py, imported from its folder (names there are prefixed, so nothing shadows)."""
-    folder = str(Path(__file__).resolve().parent / "homography")
-    if folder not in sys.path:
-        sys.path.insert(0, folder)
+    """<repo>/homography/homography_demotion.py, imported from its folder (names there are prefixed, so nothing
+    shadows)."""
+    _on_path(HOMOGRAPHY_METHOD_DIR)
     import homography_demotion
 
     return homography_demotion
+
+
+def homography_tools():
+    """Puts scripts/evaluation/homography/ (homography_check, homography_inspect) and the method on sys.path."""
+    homography_module()
+    _on_path(HOMOGRAPHY_TOOLS_DIR)
 
 
 # ============================================================== evaluator side
@@ -166,7 +180,7 @@ class CodecLog:
         if entry_homography(out_dir) != self.homography:
             raise RuntimeError(f"codec cache entry {out_dir} was built with other homography settings than this run's")
         if self.homography is not None and out_dir not in self._checked:
-            homography_module()  # puts homography/ on sys.path
+            homography_tools()
             import homography_check
 
             problems = homography_check.check(out_dir)

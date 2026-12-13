@@ -73,7 +73,7 @@ def parse_args():
                         "--disable_target_only switch, so no sampled frame is replaced by a copy of an earlier one "
                         "(see baselines/reader_fix.py)")
     p.add_argument("--homography", choices=("measure", "demote"),
-                   help="EpiPEN Step 2 (homography/homography_demotion.py; needs --reader-fix). demote: the frozen "
+                   help="EpiPEN Step 2 (<repo>/homography/homography_demotion.py; needs --reader-fix). demote: the frozen "
                         "Phase B settings (homography_demotion.FROZEN_DEMOTE); measure: geometry and cutoffs logged, "
                         "Mage's selection unchanged")
     p.add_argument("--flexible", action="store_true",

@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "homography"))
+sys.path.insert(0, str(HERE.parents[2] / "homography"))  # the method: <repo>/homography/
 import homography_demotion as hd  # noqa: E402
 
 MERGE = 2
