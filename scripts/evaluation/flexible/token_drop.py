@@ -103,6 +103,7 @@ class TokenDrop:
         imgs, pos, dropped = self._orig["drop_padding_canvases"](images, src_positions)
         if self._call is not None and imgs:
             self._call["keep_raster"] = self._keep_mask(pos, len(imgs))
+            self._call["positions"] = np.asarray(pos)
         return imgs, pos, dropped
 
     def _image_outputs(self, image_processor, images, max_pixels):
@@ -135,9 +136,14 @@ class TokenDrop:
         data["image_grid_thw"] = torch.tensor(new_grid, dtype=grid.dtype)
         n_tok = int(c["keep_block"].size) // 4
         kept = int(c["keep_block"].sum()) // 4
-        self.last = {"video": c["video"], "entry": str(c["out_dir"]), "decision": c.get("decision"),
+        self.last = {"video": c["video"], "entry": str(c["out_dir"]), "source_tag": self.source_tag,
+                     "decision": c.get("decision"),
                      "tokens_before": n_tok, "tokens_after": kept, "tokens_dropped": n_tok - kept,
                      "canvases_before": int(grid.shape[0]), "canvases_after": len(new_grid)}
+        # (frame, row, col) of every kept and dropped patch, in the canvases' raster order
+        pos = c["positions"].reshape(-1, 3)
+        keep_flat = c["keep_raster"].reshape(-1)
+        self.last_positions = {"kept": pos[keep_flat], "dropped": pos[~keep_flat]}
         return data
 
     def _positions(self, src_positions, image_grid_thw, device):
@@ -169,6 +175,12 @@ class TokenDrop:
         c["decision"] = decision
         keyframes = {g["frame_ids"][0] for g in meta["groups"]}
         f, r, col = pos[..., 0], pos[..., 1], pos[..., 2]
+        between = (f >= 0) & ~np.isin(f, list(keyframes))
+        n_canvas_blocks = int(between.sum()) // (MERGE * MERGE)
+        n_baseline = sum(int(base.sum()) for fid, (_, base) in by_frame.items() if fid not in keyframes)
+        if n_canvas_blocks != n_baseline:
+            raise RuntimeError(f"token_drop: {n_canvas_blocks} in-between blocks on the canvases but {n_baseline} "
+                               f"baseline picks in {entry}")
         for ci in range(n_canvas):
             for i in range(gh):
                 for j in range(gw):

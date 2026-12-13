@@ -43,7 +43,7 @@ def main():
 
     args = argparse.Namespace(model="microsoft/Mage-VL", backend="codec", codec_engine="hevc",
                               target_canvas=a.target_canvas, patch=16, max_pixels=150000, reader_fix=True,
-                              homography_settings=None, max_new_tokens=16, num_frames=32)
+                              homography_settings=None, flexible_settings=None, max_new_tokens=16, num_frames=32)
     args.model_revision = ev.resolve_model_revision(args.model)
 
     dev_ids = REPO / "holdstill" / "splits" / "dev_ids.txt"

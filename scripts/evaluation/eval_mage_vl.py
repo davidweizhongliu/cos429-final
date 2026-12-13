@@ -76,6 +76,11 @@ def parse_args():
                    help="EpiPEN Step 2 (homography/homography_demotion.py; needs --reader-fix). demote: the frozen "
                         "Phase B settings (homography_demotion.FROZEN_DEMOTE); measure: geometry and cutoffs logged, "
                         "Mage's selection unchanged")
+    p.add_argument("--flexible", action="store_true",
+                   help="flexible budget (flexible/token_drop.py; needs --reader-fix, not with --homography): the "
+                        "reader-fixed baseline's picks, minus those the frozen Step 2 rule demotes, dropped as whole "
+                        "2x2 blocks before the vision encoder. Demotion read from the video's existing homography "
+                        "demote entry (built by the --homography demote run of the same tc)")
     p.add_argument("--max-new-tokens", type=int, default=16, help="official VSI-Bench setting")
     p.add_argument("--model", default="microsoft/Mage-VL")
     p.add_argument("--out-dir", type=Path, help="default: results/<run name>")
@@ -102,6 +107,17 @@ def parse_args():
             p.error("--homography demote: the settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
         args.homography_settings = hd.normalize_settings(
             hd.FROZEN_DEMOTE if args.homography == "demote" else {"mode": "measure"})
+    args.flexible_settings = None
+    if args.flexible:
+        if not args.reader_fix or args.homography:
+            p.error("--flexible needs --reader-fix and is not combined with --homography (it drops from the "
+                    "reader-fixed baseline's canvases)")
+        hd = codec_logging.homography_module()
+        if hd.FROZEN_DEMOTE is None:
+            p.error("--flexible: the Step 2 settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
+        demote = hd.normalize_settings(hd.FROZEN_DEMOTE)
+        args.flexible_settings = {"drop": "demoted baseline picks, before the vision encoder",
+                                  "source_tag": hd.settings_tag(demote), "homography": demote}
     if args.max_pixels is None:
         args.max_pixels = 150000 if args.backend == "codec" else FRAMES_PROCESSOR_MAX_PIXELS
 
@@ -122,6 +138,8 @@ def default_run_name(args) -> str:
     engine = args.codec_engine.replace("-", "") + ("_readerfix" if args.reader_fix else "")
     if args.homography:
         engine += "_homography" if args.homography == "demote" else "_homographymeasure"
+    if args.flexible:
+        engine += "_flexible"
     setting = f"codec_{engine}_tc{args.target_canvas}" if args.backend == "codec" else f"frames{args.num_frames}"
     return f"mage_vl_{setting}_{source}"
 
@@ -185,6 +203,8 @@ def run_settings(args, questions: list[dict]) -> dict:
         settings["reader_fix"] = True
     if args.homography_settings:  # likewise only when on
         settings["homography"] = args.homography_settings
+    if args.flexible_settings:  # likewise only when on
+        settings["flexible"] = args.flexible_settings
     # Hash what is actually evaluated (ids, questions, options, answers), not file names, so a question file edited
     # in place is detected on resume.
     content = json.dumps(questions, sort_keys=True, default=str).encode()
@@ -287,6 +307,13 @@ class MageVL:
         self.codec_log = (codec_logging.install(self.processor, reader_fix=args.reader_fix,
                                                 homography=args.homography_settings)
                           if args.backend == "codec" else None)
+        # Flexible budget: installed after the codec log, so it wraps (and sees) the logged entry.
+        self.token_drop = None
+        if args.flexible_settings:
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "flexible"))
+            import token_drop
+
+            self.token_drop = token_drop.install(self.processor, args.flexible_settings["source_tag"], args.patch)
         # Vision-encoder time (logging item 8): every forward of the vision tower, GPU-synchronised.
         self.t_vision = 0.0
         visual = self.model.model.visual
@@ -393,8 +420,18 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
                         "num_canvases": g["num_canvases"], "stop_reason": g.get("group_stop_reason"),
                         "selected_blocks_per_frame": g.get("selected_blocks_per_frame")} for g in meta["groups"]],
         })
+        f_arrays = {}
+        if model.token_drop is not None:
+            # Flexible budget: what was dropped before the vision encoder (summary here, positions in the .npz).
+            td = model.token_drop.last
+            record["flexible"] = {k: td[k] for k in ("source_tag", "decision", "tokens_before", "tokens_after",
+                                                     "tokens_dropped", "canvases_before", "canvases_after")}
+            f_arrays = {"f_kept_positions": model.token_drop.last_positions["kept"],
+                        "f_dropped_positions": model.token_drop.last_positions["dropped"]}
+        in_input_before_drop = (model.token_drop.last["canvases_before"] if model.token_drop is not None
+                                else split["n_canvases"] or 0)
         record["canvases"].update({"in_cache_entry": meta.get("total_images"),
-                                   "dropped_padding": meta.get("total_images", 0) - (split["n_canvases"] or 0)})
+                                   "dropped_padding": meta.get("total_images", 0) - in_input_before_drop})
         record["timing_sec"].update({
             "codec_build_wall": json.loads(build.read_text())["build_wall_sec"] if build.exists() else None,
             "codec_steps": meta.get("timing_sec"),  # hevc only: Mage's own per-step timing (reading, scoring, ...)
@@ -417,7 +454,7 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
         rows = np.array([row_of[int(f)] for f in kept[:, 0]], dtype=np.int64)
         tmp = path.with_name(f".{path.stem}.tmp{os.getpid()}.npz")
         np.savez_compressed(
-            tmp, **dump, **h_arrays, src_patch_position=src,
+            tmp, **dump, **h_arrays, **f_arrays, src_patch_position=src,
             selected_frame=kept[:, 0], selected_row=kept[:, 1], selected_col=kept[:, 2],
             selected_is_keyframe=dump["is_keyframe"][rows],
             selected_patch_score=dump["patch_scores"][rows, kept[:, 1], kept[:, 2]],
@@ -580,6 +617,8 @@ def main():
                         "n_visual_tokens": model.count_visual_tokens(inputs),
                         **model.token_split(inputs),
                         "n_input_tokens": int(inputs["input_ids"].shape[1]),
+                        **({"n_flexible_dropped_tokens": model.token_drop.last["tokens_dropped"]}
+                           if model.token_drop is not None else {}),
                         "t_prepare": round(t2 - t1, 3),
                         "t_generate": round(t4 - t3, 3),
                         "t_vision": round(model.t_vision, 3),
