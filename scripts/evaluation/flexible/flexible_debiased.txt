@@ -1,0 +1,11 @@
+# Flexible budget (DESIGN.md, Plan Step 4; Journal 2026-12-12 "Token-drop prototype"): the reader-fixed baseline's
+# picks minus those the frozen Step 2 rule demotes, dropped as whole 2x2 blocks before the vision encoder. Demotion
+# read from the Phase B demote entries (homography/homography_debiased.txt, same tc), which exist for every held-out
+# video; nothing is rebuilt. tc32 first; tc16/8 added 2026-12-13 (user: run them even if the result is null; the
+# rule drops ~3% / ~2% of tokens there, development estimate).
+# Compare each with the same tc in baselines/baselines_reader_fix_debiased.txt on the held-out questions
+# (compare_runs.py), against logged tokens.
+# One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible --target-canvas 8

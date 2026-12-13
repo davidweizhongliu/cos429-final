@@ -1,0 +1,13 @@
+# The method applied to Mage-VL as released (DESIGN.md, "Released-reader runs", user 2026-12-13): the same four
+# variants as the main runs (homography only and full EpiPEN, each fixed and flexible budget), but starting from
+# Mage's released HEVC build (no --reader-fix, so with Mage's copied frames) instead of readerfix. The method reads
+# Mage's whole sampled frame list, so it measures exactly the frames Mage shows, copies included. Settings unchanged
+# (hyperparameters.yaml); tc32 only; held-out videos (219 videos, 1,928 questions).
+# Compare each with the released HEVC baseline (baselines/baselines_debiased.txt, mage_vl_codec_hevc_tc32_debiased)
+# on the held-out questions (compare_runs.py), against logged tokens. The flexible runs read the entries built by the
+# two fixed runs, so they run after them.
+# One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+--no-records-job --shards 12 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --homography demote --target-canvas 32
+--no-records-job --shards 16 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --homography epipen --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --flexible --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file holdstill/splits/heldout_ids.txt --codec-engine hevc --flexible epipen --target-canvas 32

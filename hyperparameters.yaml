@@ -1,0 +1,121 @@
+# Every hyperparameter of the project, in one place.
+#
+# The code reads its settings from here, through hyperparameters.py (a small loader): the evaluation
+# (scripts/evaluation/eval_mage_vl.py, compare_runs.py, the homography tools, the flexible prototype) and the method
+# (homography/, and EpiPEN/ for Step 3). Change a value only here. DESIGN.md explains each choice
+# (Decisions); this file says what the values are.
+#
+# Kinds of values:
+#   chosen   - decided by us (DESIGN.md, Decisions), frozen for the evaluation runs.
+#   preset   - fixed in advance by convention or derivation, never tuned.
+#   mirror   - copies a fact about Mage-VL so our code agrees with it; not a choice.
+#
+# Changing a value under step2 changes the homography cache tag (the settings are hashed into the cache folder
+# name), so old entries are never reused with new values. Values must stay exactly as they were when the uploaded
+# runs were made, or those runs no longer describe the current code.
+#
+# YAML pitfall: write floats with a decimal point (1.0e+12, not 1e12); PyYAML reads 1e12 as a string.
+
+# ---------------------------------------------------------------- evaluation (every run)
+evaluation:
+  model: "microsoft/Mage-VL"           # chosen; the revision is resolved and recorded in each run.json
+  questions: "debiased"                # chosen: VSI-Bench debiased set
+  backend: "codec"                     # chosen: Mage's codec path (the frames path is for reference only)
+  codec_engine: "hevc"                 # chosen: Mage's default traditional-codec path (dcvc-rt = context only)
+  target_canvases: [32, 16, 8]         # chosen: Mage's tc settings we evaluate; the first is the default
+  patch: 16                            # mirror: Mage's inference_base.py passes 16 (its config says 14)
+  max_pixels_codec: 150000             # mirror: inference_base.py's canvas pixel budget
+  max_pixels_frames: 4000000           # mirror: preprocessor_config.json (frames backend only)
+  num_frames: 32                       # chosen: frames backend only (not used by method runs)
+  max_new_tokens: 16                   # mirror: official VSI-Bench setting
+  do_sample: false                     # chosen: greedy decoding (reruns reproduce answers exactly)
+  reader_fix: true                     # chosen: every method run uses the corrected frame reader
+  dev_ids: "holdstill/splits/dev_ids.txt"            # chosen: 55 development videos (settings settled here)
+  heldout_ids: "holdstill/splits/heldout_ids.txt"    # chosen: 219 held-out videos (evaluated once)
+
+# Mage-VL's own codec settings: not set by us, listed for reference. All 49 are recorded in every cache entry's
+# meta.json ("config"); these are the ones that shape what we change. No code reads this section.
+mage_inherited:
+  num_sampled_frames: 256              # frames sampled per video (uniform_count)
+  group_size: 32
+  min_group_frames: 8
+  max_group_frames: 64
+  grouping_mode: "readiness"           # Mage's bit-cost "readiness" grouping
+  images_per_group: 4                  # canvases per group: the keyframe (kept whole) + in-between picks
+  block_size: 2                        # selection unit: 2x2 patches
+  score_source: "bitcost"              # bitcost_pct 99.0, log scale
+  per_frame_cap_ratio: 0.0             # hevc: no per-frame cap
+  avoid_keyframes: true                # with avoid_keyframe_offset 1 (see Mage's code)
+  max_dim: 616
+
+# ---------------------------------------------------------------- Step 2: homography (ablation 1)
+step2:
+  # Fixed procedure (DESIGN.md, Decisions 2026-12-12). Hashed into every homography build's settings and cache tag.
+  fixed:
+    grey: "cv2.cvtColor COLOR_BGR2GRAY"
+    sift:                              # preset: OpenCV's SIFT defaults
+      nfeatures: 0
+      nOctaveLayers: 3
+      contrastThreshold: 0.04
+      edgeThreshold: 10
+      sigma: 1.6
+    matcher: "cv2.BFMatcher NORM_L2, knnMatch k=2"
+    ratio: 0.8                         # preset: Lowe's ratio test
+    # preset: OpenCV's default threshold, 3.0 native px of reprojection error (keyframe -> frame). MAGSAC++ treats
+    # it as the largest noise level considered. It implies a feature-position noise sigma of
+    # 3.0 / sqrt(chi2_2(0.95)) = 3.0 / sqrt(5.991) = 1.226 px (Hartley & Zisserman); Step 3's threshold reuses it.
+    homography:
+      method: "USAC_MAGSAC"
+      ransacReprojThreshold: 3.0
+      maxIters: 2000
+      confidence: 0.995
+    min_matches: 4                     # preset: the minimum for a homography
+    # Numerical guards only (not a trust check): inversion counts as failed above this condition number, and an
+    # inverse mapping is undefined where w (normalised to median 1 over the inliers) is below min_w.
+    max_condition: 1.0e+12
+    min_w: 1.0e-6
+    warp: "cv2.warpPerspective INTER_LINEAR BORDER_REPLICATE, float32 grey, keyframe -> frame"
+    block_patches: 2                   # mirror: Mage's 2x2 selection block
+    otsu: "skimage.filters.threshold_otsu nbins=256; low class = values <= threshold; separation = between-class variance / total variance"
+    align_max_grey: 10.0               # our native frame vs Mage's frame; above this the frame numbering is wrong
+
+  # chosen: the cutoff rule, frozen from Phase A on the 55 development videos (DESIGN.md, Decisions "Step 2 frozen
+  # settings (split)"). D = mean absolute grey difference per block; Otsu cutoff on the video's D values, used only
+  # if the two classes separate (>= min_separation) and enough blocks are eligible (>= min_blocks), capped at
+  # `ceiling` grey levels.
+  frozen_demote:
+    mode: "demote"
+    transform: "D"
+    min_separation: 0.5
+    min_blocks: 500
+    ceiling: 12.0
+
+  min_group_frames: 4                  # mirror: Mage's pipeline selects blocks only in groups this long
+
+# ---------------------------------------------------------------- Step 3: epipolar line search (EpiPEN/)
+# Hashed, with step2, into every EpiPEN build's settings and cache tag.
+step3:
+  # preset: F threshold = sqrt(chi2_1(0.95)) * sigma = 1.96 * 1.226 = 2.40 native px of distance to the epipolar
+  # line (OpenCV: Sampson-type), the same noise assumption as H's 3.0 px (chi2_1(0.95) = 3.841). The loader checks
+  # that this value still matches step2's threshold, so the two cannot drift apart.
+  fundamental:
+    method: "USAC_MAGSAC"              # chosen: MAGSAC++, as Step 2 (the course RANSAC is a later ablation)
+    ransacReprojThreshold: 2.40
+    maxIters: 2000
+    confidence: 0.995
+  # chosen 2026-12-13 from the development build: a fixed range for every frame (one block, Mage grid px), searching
+  # t = -32..32. The per-frame range (95th percentile of the parallax shifts + 32 px) was tried first and dropped:
+  # with ~12 parallax matches per frame it followed single wrong matches (median range 280 px; DESIGN.md, Journal).
+  search_range_px: 32
+  step_px: 1                           # preset: search step along the line (Mage grid px)
+  epipole_rule: "skip the block containing the frame's epipole, if the epipole is finite"    # preset
+  cutoff: "Step 2's per-video cutoff value (from Step 2's D distribution)"                   # chosen
+  combine: "final_demoted = step2_demoted OR step3_demoted"                                  # chosen
+  trust_check: null                    # chosen: none in the first version (add-ons: DESIGN.md, Open questions)
+
+# ---------------------------------------------------------------- statistics (comparisons between runs)
+statistics:
+  bootstrap_unit: "video"              # chosen: all of a resampled video's questions go together
+  bootstrap_resamples: 1000            # preset
+  bootstrap_seed: 0                    # preset
+  interval: [2.5, 97.5]                # preset: 95% percentile interval

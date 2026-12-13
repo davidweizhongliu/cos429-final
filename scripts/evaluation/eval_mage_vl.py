@@ -33,10 +33,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(REPO / "Mage" / "mage_vl"))
+sys.path.insert(0, str(REPO))  # hyperparameters.py
 
 import codec_logging  # noqa: E402
 import video_records  # noqa: E402
 import vsibench  # noqa: E402
+import hyperparameters as hp  # noqa: E402
 
 # Settings that change what a run produces. A results folder holds one combination; reusing it with different
 # values is refused so records from different settings never mix. run_settings() adds a hash of the selected
@@ -45,35 +47,47 @@ OUTPUT_SETTINGS = ("questions", "ids_file", "limit", "backend", "max_pixels", "m
 # Version of what each run records (DESIGN.md, "Run logging requirements"); part of run.json's settings, so a folder
 # started with older records is never continued with newer ones.
 LOGGING_VERSION = 1
-FRAMES_PROCESSOR_MAX_PIXELS = 4000000  # Mage-VL preprocessor_config.json max_pixels (frames path default)
+FRAMES_PROCESSOR_MAX_PIXELS = hp.EVALUATION["max_pixels_frames"]  # Mage-VL preprocessor_config.json (frames path)
+E = hp.EVALUATION
 CODEC_SETTINGS = ("codec_engine", "target_canvas", "patch")
 FRAMES_SETTINGS = ("num_frames",)
 
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--questions", default="debiased",
+    p.add_argument("--questions", default=E["questions"],
                    help="VSI-Bench config (full, debiased, pruned) or a .jsonl/.parquet question file")
     p.add_argument("--ids-file", help="text file of question ids to keep (one per line)")
     p.add_argument("--limit", type=int, help="only the first N questions (after sorting by video)")
-    p.add_argument("--backend", choices=("codec", "frames"), default="codec")
-    p.add_argument("--codec-engine", choices=("hevc", "dcvc-rt"), default="hevc",
+    p.add_argument("--backend", choices=("codec", "frames"), default=E["backend"])
+    p.add_argument("--codec-engine", choices=("hevc", "dcvc-rt"), default=E["codec_engine"],
                    help="codec backend: hevc = Mage default (bit cost from the H.264/HEVC stream); "
                         "dcvc-rt = Mage's neural-codec option (checkpoints bundled in the model snapshot)")
-    p.add_argument("--target-canvas", type=int, default=32,
+    p.add_argument("--target-canvas", type=int, default=E["target_canvases"][0],
                    help="codec backend: number of canvases (tc32/tc16/tc8); must be a multiple of 4")
-    p.add_argument("--num-frames", type=int, default=32, help="frames backend: uniformly sampled frames")
+    p.add_argument("--num-frames", type=int, default=E["num_frames"], help="frames backend: uniformly sampled frames")
     p.add_argument("--max-pixels", type=int,
                    help="pixel budget per canvas (codec) or frame (frames). Default as in Mage's inference_base.py: "
                         "150000 for codec; for frames, the processor's own 4000000 (VSI-Bench's 640x480 frames are "
                         "then not downscaled)")
-    p.add_argument("--patch", type=int, default=16, help="codec patch size (Mage's inference_base.py passes 16)")
+    p.add_argument("--patch", type=int, default=E["patch"], help="codec patch size (Mage's inference_base.py passes 16)")
     p.add_argument("--reader-fix", action="store_true",
                    help="hevc engine: the 'frame reading corrected' baseline. Mage's reader is run with its own "
                         "--disable_target_only switch, so no sampled frame is replaced by a copy of an earlier one "
                         "(see baselines/reader_fix.py)")
-    p.add_argument("--max-new-tokens", type=int, default=16, help="official VSI-Bench setting")
-    p.add_argument("--model", default="microsoft/Mage-VL")
+    p.add_argument("--homography", choices=("measure", "demote", "epipen"),
+                   help="EpiPEN Step 2 (<repo>/homography/homography_demotion.py; hevc; normally with --reader-fix, without it on Mage's released reader). demote: the frozen "
+                        "Phase B settings (homography_demotion.FROZEN_DEMOTE); measure: geometry and cutoffs logged, "
+                        "Mage's selection unchanged; epipen: full EpiPEN, Step 2 + Step 3 (<repo>/EpiPEN/, frozen "
+                        "settings of hyperparameters.yaml)")
+    p.add_argument("--flexible", nargs="?", const="homography", choices=("homography", "epipen"),
+                   help="flexible budget (flexible/token_drop.py; hevc, not with --homography): the plain build's picks "
+                        "(reader-fixed with --reader-fix, else Mage as released), minus the demoted ones, dropped as whole 2x2 blocks before "
+                        "the vision encoder. The demotion is read from the video's existing entry of the same tc: "
+                        "homography (the default; Step 2, built by the --homography demote run) or epipen (Step 2 + "
+                        "Step 3, built by the --homography epipen run)")
+    p.add_argument("--max-new-tokens", type=int, default=E["max_new_tokens"], help="official VSI-Bench setting")
+    p.add_argument("--model", default=E["model"])
     p.add_argument("--out-dir", type=Path, help="default: results/<run name>")
     p.add_argument("--run-name", help="default: built from the settings")
     p.add_argument("--num-shards", type=int, default=1, help="split the videos into this many shards")
@@ -85,12 +99,47 @@ def parse_args():
     p.add_argument("--merge-only", action="store_true",
                    help="don't evaluate: report progress per shard, and merge if every question is answered")
     args = p.parse_args()
+    # Greedy decoding is assumed by every results folder (run.json does not record it, so a changed value would mix
+    # sampled and greedy answers in one run on resume). Refuse anything else rather than record it.
+    if E["do_sample"] is not False:
+        p.error("hyperparameters.yaml: evaluation.do_sample must be false (greedy decoding; run.json assumes it)")
     if args.target_canvas <= 0 or args.target_canvas % 4:  # Mage's CodecConfig.validate, checked before any job runs
         p.error(f"--target-canvas must be a positive multiple of 4 (got {args.target_canvas})")
     if args.reader_fix and (args.backend != "codec" or args.codec_engine != "hevc"):
         p.error("--reader-fix applies only to --backend codec --codec-engine hevc (DCVC-RT has no copied frames)")
+    args.homography_settings = None
+    if args.homography:
+        if args.backend != "codec" or args.codec_engine != "hevc":
+            p.error("--homography applies only to --backend codec --codec-engine hevc")
+        # Normally with --reader-fix (the method's runs); without it, on Mage's released reader, for the comparison
+        # with Mage as released (DESIGN.md, "Released-reader runs").
+        hd = codec_logging.homography_module()
+        if args.homography == "demote" and hd.FROZEN_DEMOTE is None:
+            p.error("--homography demote: the settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
+        if args.homography == "epipen":
+            ep = codec_logging.epipen_module()
+            args.homography_settings = ep.normalize_settings(ep.FROZEN_EPIPEN)
+        else:
+            args.homography_settings = hd.normalize_settings(
+                hd.FROZEN_DEMOTE if args.homography == "demote" else {"mode": "measure"})
+    args.flexible_settings = None
+    if args.flexible:
+        if args.backend != "codec" or args.codec_engine != "hevc" or args.homography:
+            p.error("--flexible applies only to --backend codec --codec-engine hevc and is not combined with "
+                    "--homography (it drops from the plain build's canvases: reader-fixed with --reader-fix, else "
+                    "Mage's released build)")
+        hd = codec_logging.homography_module()
+        if hd.FROZEN_DEMOTE is None:
+            p.error("--flexible: the Step 2 settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
+        if args.flexible == "epipen":  # Step 2 + Step 3: the entries of the --homography epipen run
+            ep = codec_logging.epipen_module()
+            source = ep.normalize_settings(ep.FROZEN_EPIPEN)
+        else:  # Step 2 only; these settings (and so run.json) are those of the runs before epipen existed
+            source = hd.normalize_settings(hd.FROZEN_DEMOTE)
+        args.flexible_settings = {"drop": "demoted baseline picks, before the vision encoder",
+                                  "source_tag": hd.settings_tag(source), "homography": source}
     if args.max_pixels is None:
-        args.max_pixels = 150000 if args.backend == "codec" else FRAMES_PROCESSOR_MAX_PIXELS
+        args.max_pixels = E["max_pixels_codec"] if args.backend == "codec" else FRAMES_PROCESSOR_MAX_PIXELS
 
     array_task = os.environ.get("SLURM_ARRAY_TASK_ID")
     if args.shard is None:
@@ -104,7 +153,13 @@ def parse_args():
 
 def default_run_name(args) -> str:
     source = Path(args.questions).stem if args.questions not in vsibench.CONFIG_FILES else args.questions
+    if args.ids_file:  # e.g. debiased_heldout_ids (runs without an ids file keep their names)
+        source += f"_{Path(args.ids_file).stem}"
     engine = args.codec_engine.replace("-", "") + ("_readerfix" if args.reader_fix else "")
+    if args.homography:
+        engine += {"demote": "_homography", "measure": "_homographymeasure", "epipen": "_epipen"}[args.homography]
+    if args.flexible:
+        engine += "_epipen_flexible" if args.flexible == "epipen" else "_flexible"
     setting = f"codec_{engine}_tc{args.target_canvas}" if args.backend == "codec" else f"frames{args.num_frames}"
     return f"mage_vl_{setting}_{source}"
 
@@ -166,6 +221,10 @@ def run_settings(args, questions: list[dict]) -> dict:
     settings = {k: (str(getattr(args, k)) if isinstance(getattr(args, k), Path) else getattr(args, k)) for k in keys}
     if args.reader_fix:  # recorded only when on, so the run.json of runs from before the option still matches
         settings["reader_fix"] = True
+    if args.homography_settings:  # likewise only when on
+        settings["homography"] = args.homography_settings
+    if args.flexible_settings:  # likewise only when on
+        settings["flexible"] = args.flexible_settings
     # Hash what is actually evaluated (ids, questions, options, answers), not file names, so a question file edited
     # in place is detected on resume.
     content = json.dumps(questions, sort_keys=True, default=str).encode()
@@ -265,8 +324,17 @@ class MageVL:
                 raise FileNotFoundError(f"--codec-engine dcvc-rt needs {pkg_dir} (bundled with microsoft/Mage-VL)")
             self.codec_config["dcvc"] = {"pkg_dir": pkg_dir}
         # Score dump (logging item 4) for every codec cache entry this run uses.
-        self.codec_log = (codec_logging.install(self.processor, reader_fix=args.reader_fix)
+        self.codec_log = (codec_logging.install(self.processor, reader_fix=args.reader_fix,
+                                                homography=args.homography_settings)
                           if args.backend == "codec" else None)
+        # Flexible budget: installed after the codec log, so it wraps (and sees) the logged entry.
+        self.token_drop = None
+        if args.flexible_settings:
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "flexible"))
+            import token_drop
+
+            self.token_drop = token_drop.install(self.processor, args.flexible_settings["source_tag"], args.patch,
+                                                 expected_settings=args.flexible_settings["homography"])
         # Vision-encoder time (logging item 8): every forward of the vision tower, GPU-synchronised.
         self.t_vision = 0.0
         visual = self.model.model.visual
@@ -325,7 +393,8 @@ class MageVL:
 
     def generate(self, inputs: dict) -> str:
         with self.torch.inference_mode():
-            output = self.model.generate(**inputs, max_new_tokens=self.args.max_new_tokens, do_sample=False)
+            output = self.model.generate(**inputs, max_new_tokens=self.args.max_new_tokens,
+                                         do_sample=E["do_sample"])
         return self.processor.tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
     def sync(self):
@@ -366,20 +435,59 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
         record.update({
             "engine": model.args.codec_engine, "target_canvas": model.args.target_canvas,
             "reader_fix": codec_logging.entry_reader_fix(entry),
+            "homography": codec_logging.entry_homography(entry),
             "codec_cache_entry": entry.name,
             "sampled_frames": meta.get("sampled_frames"), "num_groups": meta.get("num_groups"),
             "groups": [{"group": g["group_idx"], "keyframe": g["frame_ids"][0], "frame_ids": g["frame_ids"],
                         "num_canvases": g["num_canvases"], "stop_reason": g.get("group_stop_reason"),
                         "selected_blocks_per_frame": g.get("selected_blocks_per_frame")} for g in meta["groups"]],
         })
+        f_arrays = {}
+        if model.token_drop is not None:
+            # Flexible budget: what was dropped before the vision encoder (summary here, positions in the .npz).
+            td = model.token_drop.last
+            record["flexible"] = {k: td[k] for k in ("source_tag", "decision", "tokens_before", "tokens_after",
+                                                     "tokens_dropped", "canvases_before", "canvases_after")}
+            f_arrays = {"f_kept_positions": model.token_drop.last_positions["kept"],
+                        "f_dropped_positions": model.token_drop.last_positions["dropped"]}
+        in_input_before_drop = (model.token_drop.last["canvases_before"] if model.token_drop is not None
+                                else split["n_canvases"] or 0)
         record["canvases"].update({"in_cache_entry": meta.get("total_images"),
-                                   "dropped_padding": meta.get("total_images", 0) - (split["n_canvases"] or 0)})
+                                   "dropped_padding": meta.get("total_images", 0) - in_input_before_drop})
         record["timing_sec"].update({
             "codec_build_wall": json.loads(build.read_text())["build_wall_sec"] if build.exists() else None,
             "codec_steps": meta.get("timing_sec"),  # hevc only: Mage's own per-step timing (reading, scoring, ...)
             "codec_built_this_job": model.codec_log.last["built"],
         })
+        if model.token_drop is not None and model.token_drop.last.get("source_entry"):
+            # The demotion was computed when its source entry was built (by the --homography demote or epipen run),
+            # not in this run: add its cost here, so the flexible run's total cost includes that preprocessing. For
+            # an EpiPEN source, homography_steps includes Step 3 (epipolar_sec; on_groups_total_sec covers both).
+            hd = codec_logging.homography_module()
+            src_entry = Path(model.token_drop.last["source_entry"])
+            src_build = src_entry / codec_logging.BUILD_FILE
+            record["timing_sec"]["homography_source"] = {
+                "entry": src_entry.name,
+                "build_wall": json.loads(src_build.read_text())["build_wall_sec"] if src_build.exists() else None,
+                "homography_steps": json.loads((src_entry / hd.JSON_FILE).read_text())["timing_sec"],
+            }
         dump = dict(np.load(entry / codec_logging.SCORES_FILE))
+        h_arrays = {}
+        if model.args.homography_settings:
+            # EpiPEN Step 2: the demotion's summary into the record, its arrays (prefixed h_) into the .npz.
+            hd = codec_logging.homography_module()
+            h = json.loads((entry / hd.JSON_FILE).read_text())
+            record["homography_result"] = {k: h[k] for k in ("tag", "decision", "counts", "groups", "timing_sec",
+                                                             "align_diff_max", "versions")}
+            h_arrays = {f"h_{k}": v for k, v in np.load(entry / hd.NPZ_FILE).items()}
+            if model.args.homography_settings["mode"] == "epipen":
+                # EpiPEN Step 3: its summary into the record, its arrays (prefixed e_) into the .npz.
+                ep = codec_logging.epipen_module()
+                e = json.loads((entry / ep.EPI_JSON_FILE).read_text())
+                record["epipolar_result"] = {k: e[k] for k in ("tag", "step2_fallback", "counts", "search_R_px",
+                                                               "positions_per_block", "timing_sec")}
+                h_arrays.update({f"e_{k}" if not k.startswith("e_") else k: v
+                                 for k, v in np.load(entry / ep.EPI_NPZ_FILE).items()})
         src = np.load(entry / "src_patch_position.npy")
         kept = src[src[:, 0] >= 0]
         row_of = {int(f): i for i, f in enumerate(dump["frame_id"])}
@@ -388,7 +496,7 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
         rows = np.array([row_of[int(f)] for f in kept[:, 0]], dtype=np.int64)
         tmp = path.with_name(f".{path.stem}.tmp{os.getpid()}.npz")
         np.savez_compressed(
-            tmp, **dump, src_patch_position=src,
+            tmp, **dump, **h_arrays, **f_arrays, src_patch_position=src,
             selected_frame=kept[:, 0], selected_row=kept[:, 1], selected_col=kept[:, 2],
             selected_is_keyframe=dump["is_keyframe"][rows],
             selected_patch_score=dump["patch_scores"][rows, kept[:, 1], kept[:, 2]],
@@ -551,6 +659,8 @@ def main():
                         "n_visual_tokens": model.count_visual_tokens(inputs),
                         **model.token_split(inputs),
                         "n_input_tokens": int(inputs["input_ids"].shape[1]),
+                        **({"n_flexible_dropped_tokens": model.token_drop.last["tokens_dropped"]}
+                           if model.token_drop is not None else {}),
                         "t_prepare": round(t2 - t1, 3),
                         "t_generate": round(t4 - t3, 3),
                         "t_vision": round(model.t_vision, 3),
