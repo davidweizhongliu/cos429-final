@@ -15,7 +15,8 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   epipolar Step 3) × budget (**fixed**: demoted blocks' slots refilled with the next bit-cost blocks, same tokens;
   **flexible**: demoted blocks dropped before the vision encoder, fewer tokens). Every cell is compared with the
   `readerfix` baseline at the same tc on the 219 held-out videos (1,928 questions), paired bootstrap over videos.
-  Released HEVC and DCVC-RT are context only (copied-frame finding, where Mage stands); no further runs of them.
+  Released HEVC and DCVC-RT are context only (copied-frame finding, where Mage stands). The same 2×2 is also run on
+  Mage-VL as released, against released HEVC: the second table below (Decisions, "Released-reader runs").
 - **Results so far** (overall score, difference to `readerfix` with 95% interval; tokens = mean visual tokens per
   question; Journal "Phase B done", "Flexible tc32 done", "Flexible tc16 done"):
 
@@ -32,6 +33,20 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   low end). All three flexible point estimates are slightly negative, so a small loss is not ruled out. Step 3
   reaches 1.5–2× the blocks of Step 2. Against the homography alone, tc16 has two intervals excluding 0 in opposite
   directions (fixed +1.21, flexible −1.21), mirroring Step 2's own tc16 results; treated as noise.
+
+  **On Mage-VL as released** (difference to released HEVC at the same tc; Journal "Released-reader runs done"):
+
+  | Run | tc32 | tc16 | tc8 |
+  |---|---|---|---|
+  | Released HEVC (held-out) | 54.78, 4,303 tokens | 51.77, 2,116 tokens | 44.79, 1,047 tokens |
+  | Homography, fixed | 55.56, +0.77 [−0.25, +1.84] | 51.82, +0.05 [−1.23, +1.45] | 45.48, +0.69 [−0.34, +1.74] |
+  | Homography, flexible | 54.53, −0.26 [−1.29, +0.74], −5.2% tokens | 51.04, −0.73 [−1.63, +0.22], −3.3% tokens | 44.91, +0.12 [−0.96, +1.05], −2.1% tokens |
+  | Full EpiPEN, fixed | 55.39, +0.61 [−0.63, +1.85] | 51.86, +0.09 [−1.21, +1.39] | 45.26, +0.47 [−0.95, +1.96] |
+  | Full EpiPEN, flexible | 53.88, −0.91 [−2.06, +0.20], −8.1% tokens | 49.93, **−1.84 [−3.00, −0.66]**, −5.8% tokens | 45.45, +0.67 [−0.70, +2.03], −4.7% tokens |
+
+  Reading: at a fixed budget, all six estimates are positive and none excludes 0. EpiPEN flexible drops more tokens
+  than on `readerfix`. EpiPEN flexible tc16 is a measurable loss, the second negative sign at that setting. It is to
+  be examined in the end-of-project analysis.
 
   Reading: the homography alone reaches few blocks (2–7% of in-between picks), so at a fixed budget it changes
   nothing measurable; leaving the demoted blocks out costs no measurable accuracy at 1.5–4.7% fewer tokens. The tc16
@@ -85,14 +100,19 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
      chance matches is end-of-project analysis (10% of them sit at the ±32 edge); no Phase A gate (user, Decisions).
   6. **EpiPEN Phase B done (2026-12-13):** all six runs (fixed and flexible, tc32/16/8; 1,928 questions each, 0
      errors), results in the table above. Uploaded to `epipen/` on HF with 12 comparisons; README updated.
-  7. End of project: the Step 3 analysis (overlays, best shifts, low-parallax frames) and the Step 1b premise check.
+  6b. **Released-reader runs done (2026-12-13):** the same four variants on Mage-VL as released, tc32/16/8 (12 runs,
+     1,928 questions each, 0 errors), results in the second table above. Uploaded to `released/` on HF with 12
+     comparisons and a separate README table (commit `0404de1`).
+  7. End of project: the Step 3 analysis (overlays, best shifts, low-parallax frames), the Step 1b premise check, and
+     EpiPEN flexible tc16 (by task and source; are the dropped tokens from copied frames?).
   8. **After Phase B finishes** (user, 2026-12-13): rename `holdstill/` (or only its `splits/` + `make_split.py`;
      undecided, the folder is also Hellen's ionic setup) to `data_split/`. Not before: the queue's shards read
      `holdstill/splits/heldout_ids.txt`. Needs `eval_mage_vl.py` to compare `run.json` on question content
      (`questions_md5`) rather than the `ids_file` path, or every held-out run would be refused on resume or merge;
      update the ~14 files that mention the path.
 - **Committed:** the Step 3 code and everything before it is on `dev` and pushed (`d237fcf`, `5b8e0b4`); Phase B runs
-  that code.
+  that code. The released-reader support is in `0ff1216`. Not yet committed: the tc16/tc8 queue file and this
+  doc's later edits.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -981,9 +1001,11 @@ Facts we have checked, so they don't have to be rediscovered.
   build (no `--reader-fix`, so Mage's copied frames are included) instead of `readerfix`. Their purpose is a
   comparison with Mage's official baseline, not a replacement for the main runs: the report explains the copied-frame
   bug and why the main runs use the reader fix.
-  - **Scope:** tc32 only, on the held-out questions, with settings unchanged (`hyperparameters.yaml`). Queue:
-    `scripts/evaluation/released/released_debiased.txt`.
-  - **Comparison:** each run against `mage_vl_codec_hevc_tc32_debiased` (`compare_runs.py`).
+  - **Scope:** tc32, tc16 and tc8, on the held-out questions, with settings unchanged (`hyperparameters.yaml`).
+    tc32 ran first, in `scripts/evaluation/released/released_debiased.txt`; that scoping was Claude's reading of
+    "4 runs". The user then added tc16 and tc8, in `released_debiased_tc16_tc8.txt`.
+  - **Comparison:** each run against the released HEVC run at the same tc, `mage_vl_codec_hevc_tc{32,16,8}_debiased`
+    (`compare_runs.py`).
   - **How it works:** the method asks the reader for Mage's whole sampled frame list, so the released reader makes
     the same copies Mage saw (`fetch_native(request_ids=...)`), and the method measures exactly the frames Mage
     shows.
@@ -1611,6 +1633,35 @@ Facts we have checked, so they don't have to be rediscovered.
 - **Greedy decoding enforced** (Codex review): `do_sample` was read from the YAML but not recorded in `run.json`.
   `eval_mage_vl.py` now refuses any value but false (Decisions). Tested: with `do_sample: true` in a temporary
   YAML edit the parser refuses; YAML restored.
+- **Released-reader runs done** (Decisions, "Released-reader runs"). Two queues ran unattended (09:19–13:45):
+  `released_debiased.txt` (tc32) and `released_debiased_tc16_tc8.txt`. All 12 runs answered 1,928 questions with
+  0 errors. Paired bootstrap over videos, each run against released HEVC at the same tc, on the held-out questions.
+  Released HEVC scores 54.78 / 51.77 / 44.79 at 4,303 / 2,116 / 1,047 tokens.
+
+  | Run | tc32 | tc16 | tc8 |
+  |---|---|---|---|
+  | Homography, fixed | 55.56, +0.77 [−0.25, +1.84] | 51.82, +0.05 [−1.23, +1.45] | 45.48, +0.69 [−0.34, +1.74] |
+  | EpiPEN, fixed | 55.39, +0.61 [−0.63, +1.85] | 51.86, +0.09 [−1.21, +1.39] | 45.26, +0.47 [−0.95, +1.96] |
+  | Homography, flexible | 54.53, −0.26 [−1.29, +0.74], −5.2% tokens | 51.04, −0.73 [−1.63, +0.22], −3.3% | 44.91, +0.12 [−0.96, +1.05], −2.1% |
+  | EpiPEN, flexible | 53.88, −0.91 [−2.06, +0.20], −8.1% tokens | 49.93, **−1.84 [−3.00, −0.66]**, −5.8% | 45.45, +0.67 [−0.70, +2.03], −4.7% |
+
+  - **Fixed:** all six point estimates are positive, and no interval excludes 0. The runs share questions, baseline
+    and most demotions, so their signs are not independent. On `readerfix` the fixed results were mixed.
+    Interpretation, formed after seeing the results: the released build has more redundancy (copied frames) for
+    demotion to push out.
+  - **Flexible:** the released build drops more tokens than `readerfix` (EpiPEN 8.1 / 5.8 / 4.7% against 7.5 / 4.7 /
+    3.6%).
+  - **EpiPEN flexible tc16** is the one interval that excludes 0 (−1.84). On `readerfix`, EpiPEN flexible tc16 vs
+    homography flexible was also negative (−1.21 [−2.18, −0.13]), so this is a second sign at the same setting. To be
+    examined in the end-of-project analysis: by task and source, and whether the dropped tokens come from copied
+    frames.
+  - **Per source**, three intervals exclude 0, among many: EpiPEN flexible tc32 ARKitScenes −2.34 [−4.50, −0.36];
+    EpiPEN fixed tc32 ScanNet++ +2.03 [+0.30, +3.86]; homography fixed tc8 ARKitScenes +2.16 [+0.18, +4.08].
+  - Comparisons are in `results/comparisons/released_<run>_vs_hevc_tc*_heldout.json`.
+  - **Uploaded** to HF under `released/`. File counts match locally (458–474 per run, no lock files). The 12
+    comparisons are in `released/comparisons/`. The README gained a second results table, "Applied to Mage-VL as
+    released", with released HEVC as the reference, plus Folders rows and an "On Mage-VL as released" section. The
+    live README is byte-identical to the staged one (commit `0404de1`).
 
 ### 2026-12-11
 
