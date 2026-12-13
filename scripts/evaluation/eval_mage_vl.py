@@ -313,7 +313,8 @@ class MageVL:
             sys.path.insert(0, str(Path(__file__).resolve().parent / "flexible"))
             import token_drop
 
-            self.token_drop = token_drop.install(self.processor, args.flexible_settings["source_tag"], args.patch)
+            self.token_drop = token_drop.install(self.processor, args.flexible_settings["source_tag"], args.patch,
+                                                 expected_settings=args.flexible_settings["homography"])
         # Vision-encoder time (logging item 8): every forward of the vision tower, GPU-synchronised.
         self.t_vision = 0.0
         visual = self.model.model.visual
@@ -437,6 +438,17 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
             "codec_steps": meta.get("timing_sec"),  # hevc only: Mage's own per-step timing (reading, scoring, ...)
             "codec_built_this_job": model.codec_log.last["built"],
         })
+        if model.token_drop is not None and model.token_drop.last.get("source_entry"):
+            # The demotion was computed when its source entry was built (by the --homography demote run), not in
+            # this run: add its cost here, so the flexible run's total cost includes the homography preprocessing.
+            hd = codec_logging.homography_module()
+            src_entry = Path(model.token_drop.last["source_entry"])
+            src_build = src_entry / codec_logging.BUILD_FILE
+            record["timing_sec"]["homography_source"] = {
+                "entry": src_entry.name,
+                "build_wall": json.loads(src_build.read_text())["build_wall_sec"] if src_build.exists() else None,
+                "homography_steps": json.loads((src_entry / hd.JSON_FILE).read_text())["timing_sec"],
+            }
         dump = dict(np.load(entry / codec_logging.SCORES_FILE))
         h_arrays = {}
         if model.args.homography_settings:

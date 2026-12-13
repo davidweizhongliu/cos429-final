@@ -28,9 +28,12 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
   Reading: the homography alone reaches few blocks (2–7% of in-between picks), so at a fixed budget it changes
   nothing measurable; leaving the demoted blocks out costs no measurable accuracy at 1.5–4.7% fewer tokens. The tc16
-  flexible gain is the only overall interval excluding 0 among the six method comparisons, goes against the fixed
-  tc16 result and is not repeated at tc32 or tc8, so it is treated as unconfirmed (a rerun would settle it). All six
-  runs are uploaded (`homography/`, `flexible/`). User's reading: a promising direction; the size of the
+  flexible gain is the only overall interval excluding 0 among the six method comparisons; it survives a correction
+  for six comparisons (two-sided bootstrap p = 0.005, Bonferroni ×6 = 0.03; 99.17% interval [+0.08, +2.20]), but it
+  is not repeated at tc32 (which drops more) or tc8, goes against the fixed tc16 result, and has no identified
+  mechanism, so it is reported as found, not as an effect of the method. A rerun on the same inputs would only check
+  reproducibility (greedy decoding); it says nothing about chance or generalization, which need new data (other
+  videos or another benchmark). All six runs are uploaded (`homography/`, `flexible/`). User's reading: a promising direction; the size of the
   saving depends on how much Step 3 can demote safely.
 - **Stage (2026-12-12):** nine baselines are done (debiased): HEVC and DCVC-RT as released, plus HEVC with frame
   reading corrected (`readerfix`), each at tc32/16/8 (scores in the Journal). All are in the public HF dataset
@@ -38,8 +41,11 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   in sibling folders. Shared `results/per_video/` (3 GB) is not uploaded.
 - **Corrected HEVC vs released** (overall; paired bootstrap over videos, 95% interval): tc32 55.6 vs 54.3
   (+1.35, −0.04 to +2.80); tc16 50.2 vs 51.3 (−1.09, −2.91 to +1.00); tc8 47.4 vs 44.6 (+2.81, +0.66 to +5.04).
-  Same mean tokens (within 1.5%). 28–36% of questions change score between the two, so single-run differences of
-  1–2 points are within run-to-run variation: compare every method with a paired bootstrap.
+  Same mean tokens (within 1.5%). 28–36% of questions change score between the two. *Corrected 2026-12-13:* that is
+  not run-to-run (execution) variation, since the two runs have different inputs (different frames): it shows that
+  answers are very sensitive to small changes in the model's input, so per-question churn says little on its own.
+  Compare every method with a paired bootstrap over videos, which measures how much a difference depends on which
+  videos are sampled.
 - **Done:** Mage-VL runs offline on Della. VSI-Bench is downloaded and unzipped. `scripts/evaluation/` can answer and
   score any list of VSI-Bench questions (see [Code](#code)), with either codec engine (`hevc` default or `dcvc-rt`),
   split into concurrent Slurm array shards, and resubmitted safely after a timeout (idempotent reruns).
@@ -62,7 +68,8 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
   4. **Flexible budget:** done at tc32/16/8 (table above), uploaded under `flexible/` with its comparisons.
-     Optional: rerun flexible tc16 to check its +1.11.
+     The tc16 +1.11 is reported as found (see the reading above); testing whether it generalizes needs new data,
+     not a rerun.
   5. **Step 3 (full EpiPEN)** is the next design work, informed by the Step 1b check; it reuses the fixed and
      flexible machinery unchanged.
 - **Blockers:** none.
@@ -184,7 +191,13 @@ directly in `scripts/evaluation/`; what only one family of runs uses (queue file
   is rebuilt. Run names gain `_flexible` (`mage_vl_codec_hevc_readerfix_flexible_tc32_debiased_heldout_ids`);
   `run.json` holds `flexible` (source tag and the demote settings). Video records get `flexible` (decision, tokens
   and canvases before/after) and `.npz` arrays `f_kept_positions` / `f_dropped_positions` (frame, row, col per
-  patch, as fed to the model); each question gets `n_flexible_dropped_tokens`. Queue file: `flexible_debiased.txt`
+  patch, in each canvas's **raster** order; *corrected 2026-12-13:* not the model's input order, which is 2×2 block
+  order per canvas, as in the input's `patch_positions`. The kept list is filtered, so it cannot be reordered
+  directly: `token_drop.input_order_positions(npz)` rebuilds each canvas's full positions and keep mask from
+  `src_patch_position`, reorders both, then filters; checked equal to the real input on 6 videos); each question gets `n_flexible_dropped_tokens`. Since 2026-12-13 the video
+  record's `timing_sec.homography_source` also holds the source demote entry's build time and homography steps
+  (runs before that: take them from the `--homography demote` run's record of the same video and tc), and
+  `token_drop` checks each source entry's recorded settings (JSON and .npz) against the tag and the run's settings. Queue file: `flexible_debiased.txt`
   (tc32, tc16, tc8).
   - `token_drop.py`: `install(processor, source_tag)` wraps four helpers of Mage's codec processor module
     (`process_codec_video`, `drop_padding_canvases`, `codec_image_processor_outputs`,
@@ -444,6 +457,21 @@ baselines are scored on the same questions), plus Charades if time allows. Repor
 - The Mage-VL paper describes its patch score as motion-vector magnitude plus residual energy; the released code
   scores by bit cost (`score_source: bitcost`). We evaluate the released code, and say so.
 - VSI-Bench videos are H.264. Mage's `engine="hevc"` is the name of its traditional-codec path, not the file format.
+- Cost of the flexible budget: the homography step runs once per video and budget setting and is cached; the
+  token saving applies to every question. Per video, total time = H + Q·c, and the flexible budget is cheaper
+  once Q > H / δ, where H is the homography step, Q the number of questions and δ the saving per question. H is
+  measured (≈ 10–13 s per video at tc32, four videos); δ is not. The logged per-question times (vision + language
+  model, held-out, vs `readerfix`) give δ = 1.8 ms at tc32 (vision −4.8 ms, language model +3.0 ms), 5.1 ms at
+  tc16 and 13.8 ms at tc8. tc8 drops the fewest tokens (1.5%) yet shows the largest saving, so these numbers
+  mostly reflect which A100 type each shard ran on: they do not establish a positive saving at all
+  (*corrected 2026-12-13* after review; this note first gave 3,000 questions as the break-even point). As an
+  illustration only: if a question saved 4 ms (the vision-encoder difference at tc32), break-even would be
+  about 3,000 questions per video; VSI-Bench asks about 9 (1,928 over 219 videos). Measuring δ properly would
+  need both runs on the same GPU. A system that caches the vision output, or the language model's cache for the
+  video, across questions would save even less per question. The limit is the token reduction (1.5–4.7%), not the one-time cost: only a
+  much larger reduction (e.g. from Step 3) would make the saving matter. The homography step runs on the CPU,
+  so it could also run ahead of time alongside the GPU. Report framing: "amortizable in principle; at our token
+  reduction the per-question saving is too small for that to matter."
 
 ## Technical notes
 
@@ -1073,7 +1101,8 @@ Facts we have checked, so they don't have to be rediscovered.
   to ±4 points (relative direction −3.9 at tc16, +2.5 at tc8) flip sign between budgets: noise. Reading: at the same
   token count, demoting what the keyframe already shows and refilling with the next bit-cost blocks neither helps nor
   hurts measurably. Expected, given how little changes (5.4% / 2.9% / 1.9% of all visual tokens); ~16% of questions
-  change score anyway, which is the run-to-run variation the earlier comparison showed. Token counts are identical
+  change score anyway (*corrected 2026-12-13:* this shows how sensitive answers are to small input changes, not
+  execution noise). Token counts are identical
   by construction, so this run says nothing about savings (that is the flexible budget). 920 / 210 demoted blocks
   were still selected at tc32 / tc16 (groups whose non-demoted candidates ran out).
 
@@ -1101,18 +1130,26 @@ Facts we have checked, so they don't have to be rediscovered.
   ScanNet −0.20, ScanNet++ −0.25. 262 questions changed score (fewer than the fixed budget's 325). Reading: the
   demoted blocks can be left out without measurable loss; the saving is small. Mean vision-encoder time 0.129 →
   0.125 s and language-model time 0.465 → 0.468 s per question: no measurable speed-up (shards ran on mixed A100
-  types, so timings compare only roughly).
+  types, so timings compare only roughly). These times leave out the homography step, which runs once per video
+  before any question (roughly 10–13 s per video at tc32 in the four videos checked; see the review entry below), so end to end the flexible
+  budget is slower than `readerfix`, not faster. The step is a one-time cost per video, but the per-question
+  saving is too small to measure on mixed hardware; even an assumed 4 ms per question would need about 3,000
+  questions per video to pay it back (Notes for the report).
 - **Flexible tc16 done** (queue run 2, 1,928 questions, 0 errors; `results/comparisons/flexible_vs_readerfix_tc16_heldout.json`):
   overall 50.50 → 51.60, **+1.11 [+0.32, +1.89]**, 2.4% fewer visual tokens (2,128 → 2,077). By source: ScanNet
   +1.41 [−0.04, +2.93], ScanNet++ +1.05 [−0.89, +2.99], ARKitScenes +0.51 [−0.40, +1.56]. 230 questions changed
-  score. The first interval to exclude 0, but: one of five method comparisons at that point (six with tc8; with
-  six, one such interval by chance has roughly a one-in-four probability), the fixed budget at tc16 went the other way (−0.38), and tc32, which drops
-  more, gave only +0.14; no mechanism identified for a gain from dropping 2.4% of tokens. Treated as unconfirmed;
-  reported with its interval and the number of comparisons. A rerun of flexible tc16 would settle it.
+  score. The first interval to exclude 0, but the fixed budget at tc16 went the other way (−0.38), tc32, which
+  drops more, gave only +0.14, and no mechanism is identified for a gain from dropping 2.4% of tokens. Treated as
+  unconfirmed. *Corrected 2026-12-13 (review):* (1) the multiplicity argument first given here ("one such interval
+  in six by chance is about one in four") was the chance that any one of six intervals excludes 0, not evidence
+  against this one: its two-sided bootstrap p is 0.005 (10,000 resamples), 0.03 after a Bonferroni correction for
+  six comparisons (99.17% interval [+0.08, +2.20]), so it is not explained by the number of comparisons alone;
+  (2) "a rerun would settle it" was wrong: greedy decoding on the same inputs checks only reproducibility, not
+  chance or generalization, which need new data.
 - **Flexible tc8 done** (queue run 3, 0 errors; `results/comparisons/flexible_vs_readerfix_tc8_heldout.json`):
   47.61 → 47.27, **−0.34 [−1.02, +0.37]**, 1.5% fewer visual tokens (1,065 → 1,049). By source: ARKitScenes +0.23,
-  ScanNet −0.34, ScanNet++ −1.07 [−2.21, −0.04] (a by-source interval excluding 0 in the other direction, of the
-  same chance kind as tc16's). 206 questions changed score. Over tc32/16/8 the flexible budget is +0.14 / +1.11 /
+  ScanNet −0.34, ScanNet++ −1.07 [−2.21, −0.04] (one of 18 by-source intervals across the six method runs to
+  exclude 0, in the other direction; about one such interval is expected by chance among 18). 206 questions changed score. Over tc32/16/8 the flexible budget is +0.14 / +1.11 /
   −0.34: no consistent direction.
 - Uploaded the three flexible runs to `dl3533/cos429` under `flexible/` (458 files each, no lock files) and their
   comparisons under `flexible/comparisons/`; added a "Flexible budget" section to its README (mechanism, results,
@@ -1134,6 +1171,60 @@ Facts we have checked, so they don't have to be rediscovered.
   except timing values (key order included) and Mage's own selection files and score dump are identical; all 12
   pass `homography_check`. Tags unchanged; `homography_inspect.py`, `homography_check.py` and `token_drop.py` import
   and run. Test lines removed from `results/homography_builds/`.
+- **Acted on an outside review (four points).**
+  1. *Flexible timing left out the homography step.* The flexible runs reuse entries built by the `homography/`
+     runs, so their prepare times (0.03–0.14 s) do not include that work. New flexible records now carry
+     `timing_sec.homography_source` (the source entry, its build wall time and per-step homography times). The
+     three uploaded runs predate it; for them, the same video and `tc` in the `homography/` run hold the cost
+     (`timing_sec.codec_build_wall`, `homography_result.timing_sec`). The HF README says so.
+  2. *Logged positions are not in model-input order.* `f_kept_positions` / `f_dropped_positions` are each canvas's
+     raster order; the model receives 2×2-block order. Kept as is (the uploaded runs use this format) and
+     documented as raster order in `token_drop.py`, the Code section and the HF README, which had said "canvas
+     order".
+  3. *Flexible mode did not check its source entry's settings.* `token_drop.check_source` now refuses an entry
+     unless the tag of its recorded settings equals the folder's tag, the npz settings equal the JSON settings,
+     and both equal the demotion settings the run asked for (`--flexible` passes them). Tested on all 658 demote
+     entries (pass), measure entries checked against measure settings (pass), and three tampered copies (JSON
+     settings changed, npz settings changed, measure entry under the demote tag): all refused.
+  4. *Wrong reading of the released vs reader-fixed difference.* I had called the 28–36% of questions that change
+     between them "run-to-run variation". The two runs have different inputs, so that number shows how sensitive
+     answers are to input changes, not execution noise (decoding is greedy). I had also suggested rerunning
+     flexible tc16 to settle the gain; a rerun only checks reproducibility. And my earlier multiplicity argument
+     was too strong: with 10,000 bootstrap resamples the tc16 gain has two-sided p = 0.005, 0.03 after Bonferroni
+     for six comparisons (99.17% interval [+0.08, +2.20]). It survives the correction. It is still not repeated at
+     tc32 or tc8 and has no mechanism, so it is reported as found; testing it needs new data. Corrected in Status,
+     Next, the Phase B and tc16/tc8 entries above, and the HF README.
+
+  Short check of the new code path: gputest job 19547411 (6 held-out questions, 4 ARKitScenes videos, tc32,
+  `--flexible`). All four source entries passed the new check; answers and dropped tokens are identical to the
+  first flexible test (job 19543491); `timing_sec.homography_source` is filled. Example (41069043): source build
+  16.3 s, of which the homography step is 13.2 s (geometry 9.8 s, native fetch 2.3 s); the codec prepare in the
+  flexible run itself is 3.2 s. In this video the homography step costs about 4× the plain prepare (the other
+  three: 12.4–16.5 s builds); a total-runtime comparison must include it.
+- **Second review round** (the four fixes above confirmed; two documentation points).
+  1. *Converting positions needs more than `raster_to_block`.* The kept list is filtered, so it no longer fills each
+     canvas's grid, and the conversion I had documented could not work. New `token_drop.input_order_positions(npz)`
+     rebuilds the full per-canvas positions (`src_patch_position`) and keep mask (kept unless in
+     `f_dropped_positions`), reorders both into 2×2-block order, then filters. Works on the uploaded runs as they
+     are. Checked: runs without error on all 657 video records of the three flexible runs (positions unique within
+     each video); on 6 held-out videos (2 per source, one portrait) of flexible tc32 its output equals the
+     `patch_positions` the processor builds for the model, exactly (gputest job 19547727; script kept in the session
+     scratchpad, not the repo). The raw `f_kept_positions` matched on none, as expected.
+  2. *The 3,000-question break-even was too definite.* It used the vision-encoder saving only. The logged total
+     (vision + language model) saving is 1.8 ms at tc32, 5.1 ms at tc16 and 13.8 ms at tc8, largest where the
+     fewest tokens are dropped, so the timings reflect the mix of GPUs and show no reliable saving. Notes for the
+     report now gives 3,000 as an illustration under an assumed 4 ms per question.
+- **End-to-end test of the current code** (after the move, the split into step modules and the review fixes):
+  gputest job 19548005, empty scratch codec cache, 6 held-out questions (4 ARKitScenes videos), tc32: a plain
+  `--reader-fix` run (builds the baselines), then `--homography demote` (builds the homography entries inside the
+  evaluation, runs the built-in check against the baseline, answers). The 4 fresh homography entries are
+  identical to the repository cache entries the uploaded runs used (`epipen_homography.npz`, `epipen_scores.npz`,
+  frame ids, patch positions, canvas JPEGs byte for byte, homography JSON except timing); answers, scores and
+  token counts equal the uploaded homography tc32 run, and the baseline step's equal the uploaded `readerfix` tc32
+  run. (A first attempt, job 19547888, built identical entries but correctly refused to answer: the check needs
+  the reader-fixed baseline entry, which the empty cache did not have.) Together with the 12-entry refactor check
+  (ScanNet, ScanNet++, a portrait video, tc32 and tc8) and the flexible test (job 19547411), the current code
+  reproduces the uploaded results wherever tested.
 
 
 ### 2026-12-11

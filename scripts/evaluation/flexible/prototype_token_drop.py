@@ -63,7 +63,8 @@ def main():
 
     model = ev.MageVL(args)
     torch = model.torch
-    td = token_drop.install(model.processor, token_drop.measure_tag(), patch=args.patch)
+    td = token_drop.install(model.processor, token_drop.measure_tag(), patch=args.patch,
+                            expected_settings=token_drop.hd.normalize_settings({"mode": "measure"}))
     inner = model.model.model  # MageVLModel
 
     def embed(inputs):

@@ -46,12 +46,52 @@ def raster_to_block(a: np.ndarray, gh: int, gw: int) -> np.ndarray:
             .swapaxes(1, 2).reshape(gh * gw, *rest))
 
 
-def demotion_by_frame(entry: Path) -> tuple[dict, dict]:
-    """frame_id -> (demoted, baseline_selected) block masks from a homography entry, and the decision used."""
+def input_order_positions(z) -> np.ndarray:
+    """The (frame, row, col) of every patch the model received, in the model's input order, from a flexible run's
+    video .npz (any run, including those uploaded before this helper existed).
+
+    f_kept_positions cannot be reordered directly: it is filtered, so it no longer fills each canvas's grid. Instead:
+    take the full raster positions of every canvas (src_patch_position), rebuild the keep mask (a patch is kept
+    unless it is in f_dropped_positions), reorder both per canvas into 2x2 block order, then filter."""
+    pos = np.asarray(z["src_patch_position"])
+    gh, gw = z["patch_scores"].shape[1:]  # every canvas has the frame's patch grid
+    n = gh * gw
+    if len(pos) % n:
+        raise ValueError(f"{len(pos)} positions do not fill canvases of {gh}x{gw}")
+    dropped = {tuple(p) for p in np.asarray(z["f_dropped_positions"]).tolist()}
+    keep = np.array([tuple(p) not in dropped for p in pos.tolist()])
+    if len(pos) - keep.sum() != len(dropped) or keep.sum() != len(z["f_kept_positions"]):
+        raise ValueError("kept/dropped positions do not match the canvases")
+    out = [raster_to_block(pos[i:i + n], gh, gw)[raster_to_block(keep[i:i + n], gh, gw)]
+           for i in range(0, len(pos), n)]
+    return np.concatenate(out)
+
+
+def check_source(entry: Path, info: dict, z, source_tag: str, expected: dict | None):
+    """The entry must hold what its folder name promises: recorded settings (JSON and .npz) whose tag is the folder's
+    tag, and, if given, exactly the expected settings. Raises otherwise."""
+    rec = info.get("settings")
+    problems = []
+    if rec is None or hd.settings_tag(rec) != source_tag:
+        problems.append(f"recorded settings have tag {hd.settings_tag(rec) if rec else None}, folder is {source_tag}")
+    if info.get("tag") != source_tag:
+        problems.append(f"recorded tag {info.get('tag')!r} is not {source_tag}")
+    if "settings" not in z.files or str(z["settings"]) != hd.settings_json(rec or {}):
+        problems.append(".npz settings differ from the JSON's")
+    if expected is not None and rec != expected:
+        problems.append("recorded settings differ from this run's")
+    if problems:
+        raise RuntimeError(f"token_drop: homography entry {entry}: " + "; ".join(problems))
+
+
+def demotion_by_frame(entry: Path, source_tag: str, expected: dict | None = None) -> tuple[dict, dict]:
+    """frame_id -> (demoted, baseline_selected) block masks from a homography entry, and the decision used. The
+    entry's recorded settings are checked first (check_source)."""
     z = np.load(entry / hd.NPZ_FILE)
     import json
 
     info = json.loads((entry / hd.JSON_FILE).read_text())
+    check_source(entry, info, z, source_tag, expected)
     mode = info["settings"]["mode"]
     if mode == "demote":
         demoted = z["demoted"]
@@ -72,12 +112,15 @@ def demotion_by_frame(entry: Path) -> tuple[dict, dict]:
 
 
 class TokenDrop:
-    def __init__(self, processor, source_tag: str, patch: int = 16):
+    def __init__(self, processor, source_tag: str, patch: int = 16, expected_settings: dict | None = None):
         import importlib
 
         pkg = type(processor).__module__.rsplit(".", 1)[0]
         self.mod = importlib.import_module(f"{pkg}.codec_video_processing_mage_vl")
         self.source_tag = source_tag  # homography cache subfolder, e.g. measure-9e914ac8d6
+        self.expected_settings = expected_settings  # if given, every source entry must have recorded exactly these
+        if expected_settings is not None and hd.settings_tag(expected_settings) != source_tag:
+            raise ValueError(f"token_drop: settings tag {hd.settings_tag(expected_settings)} is not {source_tag}")
         self.patch = patch
         self.enabled = True
         self.force_keep_all = False  # plumbing check: go through the drop path but keep every token
@@ -137,10 +180,14 @@ class TokenDrop:
         n_tok = int(c["keep_block"].size) // 4
         kept = int(c["keep_block"].sum()) // 4
         self.last = {"video": c["video"], "entry": str(c["out_dir"]), "source_tag": self.source_tag,
+                     "source_entry": str(c["source_entry"]) if c.get("source_entry") else None,
                      "decision": c.get("decision"),
                      "tokens_before": n_tok, "tokens_after": kept, "tokens_dropped": n_tok - kept,
                      "canvases_before": int(grid.shape[0]), "canvases_after": len(new_grid)}
-        # (frame, row, col) of every kept and dropped patch, in the canvases' raster order
+        # (frame, row, col) of every kept and dropped patch, in the canvases' RASTER order (canvas by canvas, row by
+        # row). This is NOT the model's input order: the model gets each canvas's patches in 2x2 block order. Since
+        # the lists are filtered, they cannot be reordered directly; input_order_positions() rebuilds the input order
+        # from src_patch_position. Kept in this format for the uploaded runs.
         pos = c["positions"].reshape(-1, 3)
         keep_flat = c["keep_raster"].reshape(-1)
         self.last_positions = {"kept": pos[keep_flat], "dropped": pos[~keep_flat]}
@@ -171,8 +218,9 @@ class TokenDrop:
         entry = c["out_dir"].parent / "homography" / self.source_tag / c["out_dir"].name
         if not (entry / hd.NPZ_FILE).exists():
             raise FileNotFoundError(f"token_drop: no homography entry {entry}")
-        by_frame, decision = demotion_by_frame(entry)
+        by_frame, decision = demotion_by_frame(entry, self.source_tag, self.expected_settings)
         c["decision"] = decision
+        c["source_entry"] = entry
         keyframes = {g["frame_ids"][0] for g in meta["groups"]}
         f, r, col = pos[..., 0], pos[..., 1], pos[..., 2]
         between = (f >= 0) & ~np.isin(f, list(keyframes))
@@ -199,8 +247,8 @@ class TokenDrop:
         return keep
 
 
-def install(processor, source_tag: str, patch: int = 16) -> TokenDrop:
-    return TokenDrop(processor, source_tag, patch)
+def install(processor, source_tag: str, patch: int = 16, expected_settings: dict | None = None) -> TokenDrop:
+    return TokenDrop(processor, source_tag, patch, expected_settings)
 
 
 def measure_tag() -> str:
