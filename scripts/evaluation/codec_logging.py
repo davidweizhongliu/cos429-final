@@ -18,6 +18,15 @@ because Mage's cache key does not include that flag. The launcher sets the reade
 flag alone (an inherited value is removed), so `reader_fix` in `epipen_build.json` describes the build (missing =
 False, from before the option existed); an entry whose value differs from the run's is refused.
 
+Homography demotion (`install(processor, reader_fix=True, homography=settings)`, EpiPEN Step 2; see
+homography/homography_demotion.py): the launcher gets `--epipen-homography <settings json>` and installs the
+demotion inside Mage's pipeline before the score dump wraps the selector (so the dump keeps Mage's original
+scores). Entries go under `<cache root>/reader_fix/homography/<mode>-<settings hash>/`; they also need the
+demotion's own files, and an entry whose recorded settings differ from the run's is refused. Before an entry is
+used (built now or reused), homography/homography_check.py compares it with the reader-fixed entry of the same video
+and settings (same frames, groups, keyframes, canvases, original scores; baseline replay = that build's selection);
+an entry that fails is refused, so the question errors instead of being answered from it.
+
 Launcher side (`__main__`): wraps the selector, runs Mage's own entry point, then writes `epipen_scores.npz` and
 `epipen_build.json` (the subprocess's wall time) into the entry's output folder before Mage renames it into the
 cache, so the cache entry and its logging files appear together or not at all. For every sampled frame that reaches the selector,
@@ -49,40 +58,58 @@ THIS = str(Path(__file__).resolve())
 READER_FIX_FLAG = "--disable_target_only"  # Mage's own cv-preinfer switch; see baselines/reader_fix.py
 READER_FIX_ENV = "CVR_DISABLE_TARGET_ONLY"  # what the flag sets for the reader; the launcher sets it from the flag
 READER_FIX_CACHE = "reader_fix"  # subfolder of the codec cache root for --reader-fix builds
+HOMOGRAPHY_FLAG = "--epipen-homography"  # launcher option (not cv-preinfer's): settings json for the demotion
+
+
+def homography_module():
+    """homography/homography_demotion.py, imported from its folder (names there are prefixed, so nothing shadows)."""
+    folder = str(Path(__file__).resolve().parent / "homography")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import homography_demotion
+
+    return homography_demotion
 
 
 # ============================================================== evaluator side
 
-def is_logged(entry: Path) -> bool:
-    """Both logging files exist. They are written inside Mage's temporary build folder, so they are published together
-    with the cache entry; an entry without them was built before logging (or outside this code) and is rebuilt."""
-    return (entry / SCORES_FILE).exists() and (entry / BUILD_FILE).exists()
+def is_logged(entry: Path, homography: bool = False) -> bool:
+    """Both logging files exist (and the demotion's two, for a homography build). They are written inside Mage's
+    temporary build folder, so they are published together with the cache entry; an entry without them was built
+    before logging (or outside this code) and is rebuilt."""
+    files = [SCORES_FILE, BUILD_FILE]
+    if homography:
+        hd = homography_module()
+        files += [hd.NPZ_FILE, hd.JSON_FILE]
+    return all((entry / f).exists() for f in files)
 
 
 class _SubprocessProxy:
     """Stands in for the `subprocess` module inside Mage's codec module; only `run` of the codec commands changes."""
 
-    def __init__(self, reader_fix: bool):
+    def __init__(self, reader_fix: bool, homography: dict | None = None):
         self.reader_fix = reader_fix
+        self.homography = homography
 
     def __getattr__(self, name):
         return getattr(_subprocess, name)
 
     def run(self, cmd, *args, **kwargs):
-        return _subprocess.run(reroute(cmd, self.reader_fix), *args, **kwargs)
+        return _subprocess.run(reroute(cmd, self.reader_fix, self.homography), *args, **kwargs)
 
 
-def reroute(cmd, reader_fix: bool = False):
+def reroute(cmd, reader_fix: bool = False, homography: dict | None = None):
     cmd = [str(c) for c in cmd]
     if len(cmd) >= 2 and cmd[1].endswith("dcvc_readiness_gen.py"):
-        if reader_fix:
-            raise RuntimeError("codec_logging: the reader fix applies only to the hevc engine")
+        if reader_fix or homography:
+            raise RuntimeError("codec_logging: the reader fix and the homography demotion apply only to hevc")
         return [cmd[0], THIS, "dcvc-rt", *cmd[1:]]
     if Path(cmd[0]).name.startswith("cv-preinfer") or cmd[0] == os.environ.get("CV_PREINFER_BIN"):
         rest = cmd[1:]
         if reader_fix and READER_FIX_FLAG not in rest:
             rest.append(READER_FIX_FLAG)
-        return [sys.executable, THIS, "hevc", *rest]
+        extra = [HOMOGRAPHY_FLAG, homography_module().settings_json(homography)] if homography else []
+        return [sys.executable, THIS, "hevc", *extra, *rest]
     raise RuntimeError(f"codec_logging: unexpected codec command, refusing to run it unlogged: {cmd[:3]}")
 
 
@@ -91,36 +118,62 @@ def entry_reader_fix(entry: Path) -> bool:
     return bool(json.loads((entry / BUILD_FILE).read_text()).get("reader_fix", False))
 
 
+def entry_homography(entry: Path) -> dict | None:
+    """The homography settings a logged cache entry was built with (None: no demotion)."""
+    return json.loads((entry / BUILD_FILE).read_text()).get("homography")
+
+
 class CodecLog:
     """Installed on a loaded processor; remembers the cache entry of the last video prepared."""
 
-    def __init__(self, processor, reader_fix: bool = False):
+    def __init__(self, processor, reader_fix: bool = False, homography: dict | None = None):
         import importlib
 
         pkg = type(processor).__module__.rsplit(".", 1)[0]
         self.mod = importlib.import_module(f"{pkg}.codec_video_processing_mage_vl")
         self.reader_fix = bool(reader_fix)
-        self.mod.subprocess = _SubprocessProxy(self.reader_fix)
+        self.homography = None
+        self.cache_subdir = Path(READER_FIX_CACHE) if self.reader_fix else None
+        if homography:
+            if not self.reader_fix:
+                raise ValueError("codec_logging: the homography demotion needs the reader fix")
+            hd = homography_module()
+            self.homography = hd.normalize_settings(homography)
+            self.cache_subdir = Path(READER_FIX_CACHE) / hd.CACHE_DIR / hd.settings_tag(self.homography)
+        self.mod.subprocess = _SubprocessProxy(self.reader_fix, self.homography)
+        self._checked = set()  # homography entries that passed the baseline check in this process
         self._original = self.mod.process_codec_video
         self.mod.process_codec_video = self._process_codec_video
         self.last = None  # {"video", "out_dir", "built"}
 
     def _process_codec_video(self, video_url, cfg):
         cfg.validate()
-        if self.reader_fix and Path(cfg.cache_root).name != READER_FIX_CACHE:
-            # Mage's cache key ignores the flag: keep fixed builds apart from the released ones.
-            cfg.cache_root = Path(cfg.cache_root) / READER_FIX_CACHE
+        if self.cache_subdir is not None and not str(cfg.cache_root).endswith(str(self.cache_subdir)):
+            # Mage's cache key ignores our flags: keep fixed (and demoted) builds apart from the released ones.
+            cfg.cache_root = Path(cfg.cache_root) / self.cache_subdir
         out_dir = self.mod._cache_dir_for(video_url, cfg)
-        if (out_dir / "meta.json").exists() and not is_logged(out_dir):
+        h = self.homography is not None
+        if (out_dir / "meta.json").exists() and not is_logged(out_dir, h):
             self._remove_unlogged_entry(out_dir, cfg)
         built = not (out_dir / "meta.json").exists()
         payload = self._original(video_url, cfg)
         out_dir = Path(payload["out_dir"])
-        if not is_logged(out_dir):
-            raise RuntimeError(f"codec cache entry {out_dir} lacks {SCORES_FILE} or {BUILD_FILE}; logging did not run")
+        if not is_logged(out_dir, h):
+            raise RuntimeError(f"codec cache entry {out_dir} lacks its logging files; logging did not run")
         if entry_reader_fix(out_dir) != self.reader_fix:
             raise RuntimeError(f"codec cache entry {out_dir} was built with reader_fix={entry_reader_fix(out_dir)}, "
                                f"this run has reader_fix={self.reader_fix}")
+        if entry_homography(out_dir) != self.homography:
+            raise RuntimeError(f"codec cache entry {out_dir} was built with other homography settings than this run's")
+        if self.homography is not None and out_dir not in self._checked:
+            homography_module()  # puts homography/ on sys.path
+            import homography_check
+
+            problems = homography_check.check(out_dir)
+            if problems:
+                raise RuntimeError(f"codec cache entry {out_dir} fails the check against its reader-fixed baseline: "
+                                   + "; ".join(problems))
+            self._checked.add(out_dir)
         self.last = {"video": video_url, "out_dir": out_dir, "built": built}
         return payload
 
@@ -132,7 +185,7 @@ class CodecLog:
         lock_fd = os.open(str(cfg.cache_root / f".{out_dir.name}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            if (out_dir / "meta.json").exists() and not is_logged(out_dir):
+            if (out_dir / "meta.json").exists() and not is_logged(out_dir, self.homography is not None):
                 print(f"codec_logging: rebuilding {out_dir.name} (cached without the logging files)", flush=True)
                 shutil.rmtree(out_dir)
         finally:
@@ -140,8 +193,8 @@ class CodecLog:
             os.close(lock_fd)
 
 
-def install(processor, reader_fix: bool = False) -> CodecLog:
-    return CodecLog(processor, reader_fix)
+def install(processor, reader_fix: bool = False, homography: dict | None = None) -> CodecLog:
+    return CodecLog(processor, reader_fix, homography)
 
 
 # ============================================================== launcher side
@@ -218,25 +271,33 @@ def _arg(argv, flag):
     return argv[argv.index(flag) + 1]
 
 
-def _run_hevc(argv):
-    """Same as running `cv-preinfer <argv>`, with the selector wrapped."""
+def _run_hevc(argv, homography: dict | None = None):
+    """Same as running `cv-preinfer <argv>`, with the selector wrapped (and the homography demotion installed)."""
     import codec_selector.core.pipeline as P
     from codec_selector.codec_patch_gop.frame_utils import frame_is_bad
     from codec_selector.codec_patch_gop.scoring import patch_scores_to_block_scores, score_map_to_patch_scores
     from codec_video_prep.cli import main as cv_preinfer_main
 
-    _wrap_selector(P, "process_group_topk_2x2", (score_map_to_patch_scores, patch_scores_to_block_scores),
-                   frame_is_bad)
     # The reader obeys CVR_DISABLE_TARGET_ONLY, which cv-preinfer sets for the flag but never clears. Set it from the
     # flag alone, so an inherited value can't make a build differ from what its build file records.
     reader_fix = READER_FIX_FLAG in argv
     os.environ.pop(READER_FIX_ENV, None)
     if reader_fix:
         os.environ[READER_FIX_ENV] = "1"
+    demotion = None
+    if homography is not None:
+        hd = homography_module()
+        homography = hd.normalize_settings(homography)
+        # Installed first, so the score dump below wraps the demotion and records Mage's original scores.
+        demotion = hd.install(P, homography, video=_arg(argv, "--video"), patch=int(_arg(argv, "--patch")))
+    _wrap_selector(P, "process_group_topk_2x2", (score_map_to_patch_scores, patch_scores_to_block_scores),
+                   frame_is_bad)
     sys.argv = ["cv-preinfer", *argv]
     cv_preinfer_main()
     _write_dump(_arg(argv, "--out_dir"), "hevc", 0.0)
-    _write_build_info(_arg(argv, "--out_dir"), "hevc", reader_fix=reader_fix)
+    if demotion is not None:
+        demotion.finish(_arg(argv, "--out_dir"))
+    _write_build_info(_arg(argv, "--out_dir"), "hevc", reader_fix=reader_fix, homography=homography)
 
 
 def _run_dcvc(generator, argv):
@@ -261,10 +322,11 @@ def _run_dcvc(generator, argv):
     _write_build_info(_arg(argv, "--out_dir"), "dcvc-rt")
 
 
-def _write_build_info(out_dir: str, engine: str, reader_fix: bool = False):
-    """Build timing (logging item 8) and the reader-fix setting, written into the build folder so Mage publishes
-    them with the cache entry."""
+def _write_build_info(out_dir: str, engine: str, reader_fix: bool = False, homography: dict | None = None):
+    """Build timing (logging item 8), the reader-fix setting and the homography settings, written into the build
+    folder so Mage publishes them with the cache entry."""
     info = {"build_wall_sec": round(time.time() - _T_START, 3), "engine": engine, "reader_fix": bool(reader_fix),
+            "homography": homography,
             "host": socket.gethostname(),
             "built": time.strftime("%Y-%m-%d %H:%M:%S"),
             "note": "wall time of the codec subprocess, from this launcher's start to the end of the score dump"}
@@ -275,8 +337,15 @@ def main():
     here = str(Path(__file__).resolve().parent)
     sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != here]  # don't let this folder shadow modules
     engine, rest = sys.argv[1], sys.argv[2:]
+    homography = None
+    if rest[:1] == [HOMOGRAPHY_FLAG]:
+        homography, rest = json.loads(rest[1]), rest[2:]
+        if engine != "hevc":
+            sys.exit("codec_logging: the homography demotion applies only to hevc")
+        if READER_FIX_FLAG not in rest:
+            sys.exit("codec_logging: the homography demotion needs the reader fix")
     if engine == "hevc":
-        _run_hevc(rest)
+        _run_hevc(rest, homography)
     elif engine == "dcvc-rt":
         _run_dcvc(rest[0], rest[1:])
     else:

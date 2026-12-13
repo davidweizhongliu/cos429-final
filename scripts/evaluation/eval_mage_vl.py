@@ -72,6 +72,10 @@ def parse_args():
                    help="hevc engine: the 'frame reading corrected' baseline. Mage's reader is run with its own "
                         "--disable_target_only switch, so no sampled frame is replaced by a copy of an earlier one "
                         "(see baselines/reader_fix.py)")
+    p.add_argument("--homography", choices=("measure", "demote"),
+                   help="EpiPEN Step 2 (homography/homography_demotion.py; needs --reader-fix). demote: the frozen "
+                        "Phase B settings (homography_demotion.FROZEN_DEMOTE); measure: geometry and cutoffs logged, "
+                        "Mage's selection unchanged")
     p.add_argument("--max-new-tokens", type=int, default=16, help="official VSI-Bench setting")
     p.add_argument("--model", default="microsoft/Mage-VL")
     p.add_argument("--out-dir", type=Path, help="default: results/<run name>")
@@ -89,6 +93,15 @@ def parse_args():
         p.error(f"--target-canvas must be a positive multiple of 4 (got {args.target_canvas})")
     if args.reader_fix and (args.backend != "codec" or args.codec_engine != "hevc"):
         p.error("--reader-fix applies only to --backend codec --codec-engine hevc (DCVC-RT has no copied frames)")
+    args.homography_settings = None
+    if args.homography:
+        if not args.reader_fix:
+            p.error("--homography needs --reader-fix (it is built on the corrected reader)")
+        hd = codec_logging.homography_module()
+        if args.homography == "demote" and hd.FROZEN_DEMOTE is None:
+            p.error("--homography demote: the settings are not frozen yet (homography_demotion.FROZEN_DEMOTE)")
+        args.homography_settings = hd.normalize_settings(
+            hd.FROZEN_DEMOTE if args.homography == "demote" else {"mode": "measure"})
     if args.max_pixels is None:
         args.max_pixels = 150000 if args.backend == "codec" else FRAMES_PROCESSOR_MAX_PIXELS
 
@@ -104,7 +117,11 @@ def parse_args():
 
 def default_run_name(args) -> str:
     source = Path(args.questions).stem if args.questions not in vsibench.CONFIG_FILES else args.questions
+    if args.ids_file:  # e.g. debiased_heldout_ids (runs without an ids file keep their names)
+        source += f"_{Path(args.ids_file).stem}"
     engine = args.codec_engine.replace("-", "") + ("_readerfix" if args.reader_fix else "")
+    if args.homography:
+        engine += "_homography" if args.homography == "demote" else "_homographymeasure"
     setting = f"codec_{engine}_tc{args.target_canvas}" if args.backend == "codec" else f"frames{args.num_frames}"
     return f"mage_vl_{setting}_{source}"
 
@@ -166,6 +183,8 @@ def run_settings(args, questions: list[dict]) -> dict:
     settings = {k: (str(getattr(args, k)) if isinstance(getattr(args, k), Path) else getattr(args, k)) for k in keys}
     if args.reader_fix:  # recorded only when on, so the run.json of runs from before the option still matches
         settings["reader_fix"] = True
+    if args.homography_settings:  # likewise only when on
+        settings["homography"] = args.homography_settings
     # Hash what is actually evaluated (ids, questions, options, answers), not file names, so a question file edited
     # in place is detected on resume.
     content = json.dumps(questions, sort_keys=True, default=str).encode()
@@ -265,7 +284,8 @@ class MageVL:
                 raise FileNotFoundError(f"--codec-engine dcvc-rt needs {pkg_dir} (bundled with microsoft/Mage-VL)")
             self.codec_config["dcvc"] = {"pkg_dir": pkg_dir}
         # Score dump (logging item 4) for every codec cache entry this run uses.
-        self.codec_log = (codec_logging.install(self.processor, reader_fix=args.reader_fix)
+        self.codec_log = (codec_logging.install(self.processor, reader_fix=args.reader_fix,
+                                                homography=args.homography_settings)
                           if args.backend == "codec" else None)
         # Vision-encoder time (logging item 8): every forward of the vision tower, GPU-synchronised.
         self.t_vision = 0.0
@@ -366,6 +386,7 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
         record.update({
             "engine": model.args.codec_engine, "target_canvas": model.args.target_canvas,
             "reader_fix": codec_logging.entry_reader_fix(entry),
+            "homography": codec_logging.entry_homography(entry),
             "codec_cache_entry": entry.name,
             "sampled_frames": meta.get("sampled_frames"), "num_groups": meta.get("num_groups"),
             "groups": [{"group": g["group_idx"], "keyframe": g["frame_ids"][0], "frame_ids": g["frame_ids"],
@@ -380,6 +401,14 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
             "codec_built_this_job": model.codec_log.last["built"],
         })
         dump = dict(np.load(entry / codec_logging.SCORES_FILE))
+        h_arrays = {}
+        if model.args.homography_settings:
+            # EpiPEN Step 2: the demotion's summary into the record, its arrays (prefixed h_) into the .npz.
+            hd = codec_logging.homography_module()
+            h = json.loads((entry / hd.JSON_FILE).read_text())
+            record["homography_result"] = {k: h[k] for k in ("tag", "decision", "counts", "groups", "timing_sec",
+                                                             "align_diff_max", "versions")}
+            h_arrays = {f"h_{k}": v for k, v in np.load(entry / hd.NPZ_FILE).items()}
         src = np.load(entry / "src_patch_position.npy")
         kept = src[src[:, 0] >= 0]
         row_of = {int(f): i for i, f in enumerate(dump["frame_id"])}
@@ -388,7 +417,7 @@ def write_video_record(out_dir: Path, q: dict, model: MageVL, inputs: dict, reco
         rows = np.array([row_of[int(f)] for f in kept[:, 0]], dtype=np.int64)
         tmp = path.with_name(f".{path.stem}.tmp{os.getpid()}.npz")
         np.savez_compressed(
-            tmp, **dump, src_patch_position=src,
+            tmp, **dump, **h_arrays, src_patch_position=src,
             selected_frame=kept[:, 0], selected_row=kept[:, 1], selected_col=kept[:, 2],
             selected_is_keyframe=dump["is_keyframe"][rows],
             selected_patch_score=dump["patch_scores"][rows, kept[:, 1], kept[:, 2]],

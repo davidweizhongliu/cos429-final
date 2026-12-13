@@ -1,0 +1,199 @@
+#!/usr/bin/env python
+"""Flexible budget: drop demoted 2x2 blocks before Mage-VL's vision encoder (prototype).
+
+DESIGN.md, Plan "Step 4" (flexible budget) and Journal 2026-12-12 "Flexible budget looked into" (option c).
+
+The model needs no change. Each codec canvas is one image (`image_grid_thw` row [1, h, w]); vision attention runs per
+canvas (`_build_cu_seqlens`), RoPE comes from each patch's explicit (frame, row, col), the merger takes 4 consecutive
+patches (one aligned 2x2 block from one frame), and the language model uses 1D positions. So a canvas with k kept
+tokens is passed as grid row [1, 2, 2k] with only its kept patches: attention windows, the per-image split and the
+<|image_pad|> count all follow.
+
+`install(processor, ...)` wraps four helpers of Mage's codec processor module, which the processor's __call__ imports
+at call time:
+
+  process_codec_video            remembers the video and codec config of this call
+  drop_padding_canvases          after Mage's own padding check: the keep mask per canvas patch (raster order)
+  codec_image_processor_outputs  keeps only the kept patches' pixel rows (block order); grid rows [1, 2, 2k];
+                                 a canvas with nothing kept is left out
+  codec_positions_for_processor  Mage's block-order positions, filtered the same way; the prompt's timestamp runs and
+                                 <|image_pad|> counts are then written from them by Mage's own code
+
+Which blocks are dropped: the baseline's (reader-fixed) picks that the frozen Step 2 rule demotes. The demotion comes
+from the homography entry of the same video (same entry name under <reader_fix cache>/homography/<tag>/): a demote
+entry's stored `demoted`, or, for a measure entry, the frozen rule (`homography_demotion.FROZEN_DEMOTE`) recomputed
+from its stored D. Keyframe tokens (each group's first frame in the canvases' meta.json) are never dropped. Before
+use, every in-between token on the canvases must be a baseline pick in that entry (`baseline_selected`), else the
+call fails.
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "homography"))
+import homography_demotion as hd  # noqa: E402
+
+MERGE = 2
+
+
+def raster_to_block(a: np.ndarray, gh: int, gw: int) -> np.ndarray:
+    """(gh*gw, ...) raster patch order -> Qwen2VL 2x2 block order (as Mage's convert_positions_to_block_layout)."""
+    rest = a.shape[1:]
+    return (a.reshape(gh // MERGE, MERGE, gw // MERGE, MERGE, *rest)
+            .swapaxes(1, 2).reshape(gh * gw, *rest))
+
+
+def demotion_by_frame(entry: Path) -> tuple[dict, dict]:
+    """frame_id -> (demoted, baseline_selected) block masks from a homography entry, and the decision used."""
+    z = np.load(entry / hd.NPZ_FILE)
+    import json
+
+    info = json.loads((entry / hd.JSON_FILE).read_text())
+    mode = info["settings"]["mode"]
+    if mode == "demote":
+        demoted = z["demoted"]
+        decision = info["decision"]
+    else:  # measure: apply the frozen rule to the stored D, exactly as the demote build does
+        s = hd.normalize_settings(hd.FROZEN_DEMOTE)
+        eligible, D = z["eligible"], z["D"]
+        decision = hd.decide(D[eligible], s)
+        demoted = np.zeros_like(eligible)
+        if decision["fallback"] is None:
+            with np.errstate(invalid="ignore"):
+                demoted = eligible & (hd.transform(D, s["transform"]) <= decision["threshold"])
+    fids = z["frame_id"].tolist()
+    if len(set(fids)) != len(fids):
+        raise RuntimeError(f"token_drop: {entry} has a frame in two groups")
+    by_frame = {f: (demoted[i], z["baseline_selected"][i]) for i, f in enumerate(fids)}
+    return by_frame, {"entry_mode": mode, **{k: decision.get(k) for k in ("fallback", "threshold", "cutoff_grey")}}
+
+
+class TokenDrop:
+    def __init__(self, processor, source_tag: str, patch: int = 16):
+        import importlib
+
+        pkg = type(processor).__module__.rsplit(".", 1)[0]
+        self.mod = importlib.import_module(f"{pkg}.codec_video_processing_mage_vl")
+        self.source_tag = source_tag  # homography cache subfolder, e.g. measure-9e914ac8d6
+        self.patch = patch
+        self.enabled = True
+        self.force_keep_all = False  # plumbing check: go through the drop path but keep every token
+        self._call = None
+        self.last = None
+        m = self.mod
+        self._orig = {n: getattr(m, n) for n in ("process_codec_video", "drop_padding_canvases",
+                                                 "codec_image_processor_outputs", "codec_positions_for_processor")}
+        m.process_codec_video = self._process_codec_video
+        m.drop_padding_canvases = self._drop_padding_canvases
+        m.codec_image_processor_outputs = self._image_outputs
+        m.codec_positions_for_processor = self._positions
+
+    # ---------------------------------------------------------------- wrappers
+
+    def _process_codec_video(self, video_url, cfg):
+        payload = self._orig["process_codec_video"](video_url, cfg)
+        self._call = {"video": video_url, "out_dir": Path(payload["out_dir"]), "meta": payload["meta"]} \
+            if self.enabled else None
+        return payload
+
+    def _drop_padding_canvases(self, images, src_positions):
+        imgs, pos, dropped = self._orig["drop_padding_canvases"](images, src_positions)
+        if self._call is not None and imgs:
+            self._call["keep_raster"] = self._keep_mask(pos, len(imgs))
+        return imgs, pos, dropped
+
+    def _image_outputs(self, image_processor, images, max_pixels):
+        data = self._orig["codec_image_processor_outputs"](image_processor, images, max_pixels)
+        c = self._call
+        if c is None or "keep_raster" not in c:
+            return data
+        grid = data["image_grid_thw"]
+        if not (grid[:, 0] == 1).all():
+            raise RuntimeError("token_drop: expected one image per canvas (grid t = 1)")
+        keep_block, rows, new_grid = [], [], []
+        off = 0
+        for ci, (t, gh, gw) in enumerate(grid.tolist()):
+            n = t * gh * gw
+            kb = raster_to_block(c["keep_raster"][ci].reshape(gh * gw), gh, gw)
+            if not (kb.reshape(-1, MERGE * MERGE) == kb.reshape(-1, MERGE * MERGE)[:, :1]).all():
+                raise RuntimeError("token_drop: a merge unit is partly kept")
+            keep_block.append(kb)
+            k = int(kb.sum()) // (MERGE * MERGE)
+            if k:
+                rows.append(off + np.flatnonzero(kb))
+                new_grid.append([1, MERGE, MERGE * k])
+            off += n
+        import torch
+
+        idx = torch.from_numpy(np.concatenate(rows) if rows else np.zeros(0, np.int64))
+        c["keep_block"] = np.concatenate(keep_block)
+        c["full_grid"] = grid.clone()
+        data["pixel_values"] = data["pixel_values"][idx]
+        data["image_grid_thw"] = torch.tensor(new_grid, dtype=grid.dtype)
+        n_tok = int(c["keep_block"].size) // 4
+        kept = int(c["keep_block"].sum()) // 4
+        self.last = {"video": c["video"], "entry": str(c["out_dir"]), "decision": c.get("decision"),
+                     "tokens_before": n_tok, "tokens_after": kept, "tokens_dropped": n_tok - kept,
+                     "canvases_before": int(grid.shape[0]), "canvases_after": len(new_grid)}
+        return data
+
+    def _positions(self, src_positions, image_grid_thw, device):
+        c = self._call
+        if c is None or "keep_block" not in c:
+            return self._orig["codec_positions_for_processor"](src_positions, image_grid_thw, device)
+        full = self._orig["codec_positions_for_processor"](src_positions, c["full_grid"], device)
+        import torch
+
+        keep = torch.from_numpy(c["keep_block"]).to(full.device)
+        self._call = None
+        return full[keep]
+
+    # ---------------------------------------------------------------- drop rule
+
+    def _keep_mask(self, src_positions: np.ndarray, n_canvas: int) -> np.ndarray:
+        c = self._call
+        meta = c["meta"]
+        gh, gw = (s // self.patch for s in meta["padded_hw"])
+        pos = src_positions.reshape(n_canvas, gh, gw, 3)
+        keep = np.ones((n_canvas, gh, gw), bool)
+        if self.force_keep_all:
+            c["decision"] = {"forced": "keep_all"}
+            return keep
+        entry = c["out_dir"].parent / "homography" / self.source_tag / c["out_dir"].name
+        if not (entry / hd.NPZ_FILE).exists():
+            raise FileNotFoundError(f"token_drop: no homography entry {entry}")
+        by_frame, decision = demotion_by_frame(entry)
+        c["decision"] = decision
+        keyframes = {g["frame_ids"][0] for g in meta["groups"]}
+        f, r, col = pos[..., 0], pos[..., 1], pos[..., 2]
+        for ci in range(n_canvas):
+            for i in range(gh):
+                for j in range(gw):
+                    fid = int(f[ci, i, j])
+                    if fid < 0 or fid in keyframes:
+                        continue
+                    if fid not in by_frame:
+                        raise RuntimeError(f"token_drop: frame {fid} on the canvases is not in {entry}")
+                    dem, base = by_frame[fid]
+                    bi, bj = int(r[ci, i, j]) // MERGE, int(col[ci, i, j]) // MERGE
+                    if not base[bi, bj]:
+                        raise RuntimeError(f"token_drop: block ({fid}, {bi}, {bj}) on the canvases is not a baseline "
+                                           f"pick in {entry}")
+                    if dem[bi, bj]:
+                        keep[ci, i, j] = False
+        return keep
+
+
+def install(processor, source_tag: str, patch: int = 16) -> TokenDrop:
+    return TokenDrop(processor, source_tag, patch)
+
+
+def measure_tag() -> str:
+    return hd.settings_tag(hd.normalize_settings({"mode": "measure"}))
+
+
+def demote_tag() -> str:
+    return hd.settings_tag(hd.normalize_settings(hd.FROZEN_DEMOTE))

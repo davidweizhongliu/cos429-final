@@ -58,6 +58,10 @@ pip install "numpy==1.26.4" "pandas<3" "pyarrow<20"
 
 # PyAV, for the motion-vector records (run logging item 3); bundles its own FFmpeg, used by nothing else here
 pip install "av==18.1.1"
+
+# scikit-image (the homography method's Otsu cutoff) and matplotlib (its inspection plots); numpy pinned again so
+# pip cannot upgrade it
+pip install "scikit-image==0.26.0" "matplotlib==3.11.2" "numpy==1.26.4"
 ```
 
 Check:
@@ -67,6 +71,8 @@ python -c "import torch, mamba_ssm, causal_conv1d, transformers; print(torch.__v
 # expect 2.10.0+cu130 and 5.27.0
 ffmpeg -hide_banner -decoders | grep -E ' (h264|hevc) '   # both should be listed
 which ffprobe cv-preinfer                                  # both inside the env
+python -c "import numpy, skimage, cv2; print(numpy.__version__, skimage.__version__, cv2.__version__)"
+# expect 1.26.4, 0.26.0 and 4.11.0 (OpenCV comes with Mage's requirements; SIFT and MAGSAC++ are in it)
 ```
 
 ### 3. Mage-VL weights

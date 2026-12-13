@@ -31,12 +31,18 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   sampled frames (a reader default; see Technical notes). `--reader-fix` gives the corrected baseline; its three
   runs are done and uploaded.
 - **Next:**
-  1. Decide the dev/held-out split (see Open questions).
-  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few development videos, on
+  1. **Split adopted (2026-12-12, Decisions):** 55 development / 219 held-out debiased videos
+     (`holdstill/splits/`). Phase A on the 55 is done and the settings are frozen (D, 0.5, 500, 12; Decisions).
+     **Phase B done (2026-12-13):** no measurable difference from the `readerfix` baselines at any budget
+     (tc32 +0.30 [−0.68, +1.20], tc16 −0.38, tc8 −0.17; Journal "Phase B done"). Still to do: upload the three runs.
+  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few videos, on
      reader-fixed builds (in released builds, a copied frame's bit cost belongs to another frame).
   3. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
+  4. **Flexible budget:** token drop before the vision encoder is prototyped and checked (`flexible/`, Journal
+     "Token-drop prototype"). To run it on the held-out videos it still needs an `eval_mage_vl.py` option, run naming
+     and logging of the dropped blocks (user to decide).
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -114,12 +120,50 @@ directly in `scripts/evaluation/`; what only one family of runs uses (queue file
   `baselines_reader_fix_debiased.txt` (corrected HEVC, tc32/16/8); `reader_fix.py` (the reader bug, the fix, and
   checks: copied frames in a score dump, and the reader asked directly with target-only on and off);
   `count_copies.py` (command line: copied-frame and copied-patch shares per run, `--reader-check DATASET/SCENE`).
+- **`homography/`** (Step 2; written 2026-12-12). `eval_mage_vl.py --reader-fix --homography demote` runs it with
+  the frozen settings (`homography_demotion.FROZEN_DEMOTE`; `--homography measure` logs only). Run names gain
+  `_homography` (`mage_vl_codec_hevc_readerfix_homography_tc32_debiased`); `run.json` holds the full settings; each
+  video record gets `homography` (settings) and `homography_result` (decision, counts, per group, timing), and its
+  `.npz` the demotion's arrays prefixed `h_`. Queue file: `homography_debiased.txt` (Phase B, tc32/16/8). Before any
+  homography entry is used (built or reused), `codec_logging.py` runs `homography_check.check` against the stored
+  reader-fixed entry and refuses it on any failure (the question errors, the shard fails); all 822 baseline entries
+  (274 videos × tc32/16/8) exist.
+  - `homography_demotion.py`: the method, run inside Mage's build. `codec_logging.py` passes
+    `--epipen-homography <settings>` to its launcher, which installs it before the score dump wraps the selector (the
+    dump keeps Mage's original scores). Wraps `prepare_frames` (keeps Mage's frames), `build_readiness_groups`
+    (after grouping, before any selection: native frames from Mage's reader, SIFT/MAGSAC++, in view, D, Otsu,
+    demotion masks) and the selector (demoted scores in; records actual and replayed-baseline picks). Modes
+    `measure` (scores unchanged) and `demote`. Writes `epipen_homography.{npz,json}` into the cache entry (file
+    formats in its docstring). Entries live under `cache/online_codec/reader_fix/homography/<mode>-<settings hash>/`.
+  - `homography_build.py`: builds entries without the model (processor only, CPU), modes `none` / `measure` /
+    `demote`, videos `dev` (the 14) or names; logs real token and canvas counts to `results/homography_builds/`.
+  - `homography_check.py`: invariants against the reader-fixed entry of the same video (same entry name one level
+    up): frames, groups, keyframes, canvases, original scores, baseline replay = baseline build's selection,
+    keyframes never demoted, scores unchanged outside the mask; measure: identical selection.
+  - `phase_a.slurm`: Phase A as a job array over a videos file (`sbatch --array=0-5
+    scripts/evaluation/homography/phase_a.slurm holdstill/splits/dev_videos.txt`): per video and tc, baseline and
+    measure builds, invariant check, pictures.
+  - `homography_inspect.py`: Phase A pictures (D histograms with Otsu cutoffs, match quality against distance to the
+    keyframe, per-frame panels: frame | warped keyframe | difference | blocks).
+- **`flexible/`** (flexible budget, prototype 2026-12-12; not wired into `eval_mage_vl.py` yet).
+  - `token_drop.py`: `install(processor, source_tag)` wraps four helpers of Mage's codec processor module
+    (`process_codec_video`, `drop_padding_canvases`, `codec_image_processor_outputs`,
+    `codec_positions_for_processor`) and drops the baseline picks that the frozen Step 2 rule demotes, as whole 2×2
+    blocks, before the vision encoder. A canvas with k kept tokens becomes grid row `[1, 2, 2k]`; a canvas with none
+    is left out. The model is not changed. The demotion comes from the homography entry of the same video: a demote
+    entry's `demoted`, or the frozen rule recomputed from a measure entry's D (identical on all 329 demote entries
+    checked). Keyframe tokens are never dropped; every in-between token must be a `baseline_selected` block of that
+    entry, else the call fails.
+  - `prototype_token_drop.py`: local check on development videos (Journal 2026-12-12, "Token-drop prototype").
 - **`--reader-fix`** (`eval_mage_vl.py`, hevc only): `codec_logging.py` adds Mage's `--disable_target_only` to the
   cv-preinfer command and builds under `cache/online_codec/reader_fix/` (Mage's cache key ignores the flag). Each
   build's `epipen_build.json` records `reader_fix`; an entry whose value differs from the run's is refused. Run
   names gain `_readerfix` (`mage_vl_codec_hevc_readerfix_tc32_debiased`); `run.json` records `reader_fix` only when
   on, so the released baselines' folders still match.
 
+- **`compare_runs.py`** — paired comparison of two finished runs on their shared (or `--ids-file`) questions: official
+  scores per task, mean tokens, questions changed, paired bootstrap over videos of the overall difference (also per
+  source). `--json` writes the result (`results/comparisons/`).
 - **`vsibench.py`** — loads questions (`full`, `debiased`, `pruned`, or any `.jsonl`/`.parquet`; optional id list),
   builds the official prompt, and scores answers exactly like the official lmms-eval task: first word of the output,
   exact letter match for multiple choice, mean relative accuracy (10 thresholds, 0.50–0.95) for numbers, overall = mean
@@ -204,6 +248,10 @@ in the scene itself has changed. By using homographies and epipolar geometry to 
 by camera motion, we can cut costs and keep similar accuracy, avoiding redundant visual tokens that show the same part
 of the scene again and add no useful visual context for the model.
 
+**What the project is for (user, 2026-12-12).** A class final project: the idea counts most toward the grade, and
+the results matter less. The results are there to tell us whether the idea is worth pursuing beyond the course,
+not to deliver a strong headline number.
+
 The name: we only "inject" visual tokens where they are actually needed. Paper figures can show image patches being
 injected into a model with an epipen.
 
@@ -228,14 +276,16 @@ injected into a model with an epipen.
   compression, FlashGaze. GRIC for choosing between homography and epipolar models:
   <https://people.inf.ethz.ch/pomarc/pubs/Repko3DIM05.pdf>
 
-Core loop (revised 2026-12-12; the original pitch used codec residuals, which are no longer computed):
+Core loop (revised again 2026-12-12; the original pitch used codec residuals, and an earlier revision codec motion
+vectors with chained homographies; neither is used now):
 
-1. Encode the group's keyframe and keep its patches cached.
-2. Get motion vectors from the video file (FFmpeg) and chain frame-to-frame homographies back to the keyframe.
-3. Fit each homography with RANSAC.
-4. Warp the keyframe (and patches already admitted) with it and compare pixels to find patches that are new or
-   unseen. Bit cost stays the base score.
-5. Encode only the patches we haven't seen before.
+1. Mage builds its groups from bit cost as usual; each group's keyframe (first usable frame) is encoded whole.
+2. Match each other sampled frame directly to its group's keyframe with SIFT and fit a homography with MAGSAC++.
+3. Warp the keyframe into the frame and compare pixels per 2×2 block. Bit cost stays the base score.
+4. Demote blocks that are in view and look the same (below a per-video Otsu cutoff), so Mage's top-k spends its
+   budget on blocks that are new or changed.
+5. Later versions: count patches already admitted in the group as "seen" too (Step 2 uses only the keyframe), and
+   treat parallax with the epipole (Step 3).
 
 ## Plan
 
@@ -268,7 +318,7 @@ overspending is mainly in:
   group's keyframe.
 
 VSI-Bench walkthroughs have plenty of parallax and turning, so the problem probably still exists, but its source may
-differ from what we assumed. Cheap check: on a few development videos, compare each patch's bit cost with how well the
+differ from what we assumed. Cheap check: on a few videos, compare each patch's bit cost with how well the
 homography explains it.
 
 - If high-cost **selected** patches are mostly ones the homography explains, the premise holds and Step 2 is the core.
@@ -276,28 +326,23 @@ homography explains it.
 
 ### Step 2. Homography fix (ablation 1)
 
-- Use the motion vectors the video file already stores (FFmpeg `export_mvs`). They are enough for fitting the
-  geometry; we don't compute codec residuals.
-- Estimate the camera's motion as a homography with RANSAC: the single warp that explains how most of the frame moved.
-- Only trust the warp if it explains most of the frame, using matches from all over the image. If it doesn't (a
-  scene cut, lots of moving objects), keep Mage-VL's original choices for that frame. Check a few warps by eye by
-  overlaying the warped keyframe on the current frame.
-- **Reference is the group's keyframe.** Mage's keyframe is the first frame of each group, so chain the frame-to-frame
-  homographies back to that keyframe. A homography between consecutive frames isn't enough.
-- **B-frames.** The VSI-Bench files contain B-frames, so some vectors point to future frames. Either handle both
-  directions when chaining, or make a separate no-B-frame encode used only for geometry, with frames aligned to the
-  originals. Geometry doesn't need the same bitstream Mage scores.
-- **Base score is bit cost.** Start from Mage's bit-cost score and zero the score of a selected patch only if all
-  four are true:
-  1. **Moved with the camera:** its motion matches the warp closely.
-  2. **Looks the same:** warp the keyframe (and admitted patches) with the chained homography and compare pixels
-     directly with the current patch. This is closer to the question we're asking than any codec residual.
-  3. **Already in view:** following the warp backwards lands inside the keyframe, not off its edge.
-  4. **Already seen:** the content is covered by the group's keyframe or by patches already admitted earlier in the
-     group.
-- Pick the cutoffs for "closely" and "looks the same" on the development videos. Watch videos of what each setting
-  would drop, reject settings that drop moving objects or new content, and choose the one with the best accuracy for
-  the fewest tokens. Measure distances as fractions of a patch so the cutoffs work at any resolution.
+*Rewritten 2026-12-12 to match the Decisions ("Step 2 pipeline and cutoff rule", "Step 2, second Codex review");
+those entries are the full specification.* A preliminary version: its accuracy is not expected to be strong.
+
+- **Geometry from SIFT, not codec motion vectors.** The files are x264 with `ref=3`, 3 B-frames and pyramids, so a
+  vector's reference frame is unknown. SIFT on full-resolution frames (640×480, or 480×640 for portrait videos),
+  Lowe's ratio test at 0.8, homography fitted with MAGSAC++ (OpenCV), then scaled to Mage's grid using the sizes in
+  that video's `meta.json` (Technical notes, "Frame geometry").
+- **Reference is the group's keyframe**, matched directly (no chaining through in-between frames).
+- **No trust check** in the first run (ablation). A frame whose fit fails numerically keeps its original scores.
+- **Base score is bit cost.** A 2×2 block is **demoted** (ranked below every non-demoted block, original order kept)
+  if it is (1) **in view**: all of it maps inside the keyframe, and (2) **looks the same**: D, the mean absolute
+  pixel difference to the warped keyframe, is at or below the video's Otsu cutoff. Mage's top-k then runs unchanged.
+  "Moved with the camera" is implied by (2); "already seen" counts only the keyframe in this version (patches already
+  admitted in the group are a later extension).
+- **Cutoffs set on the development split** (revised 2026-12-12: 20%/80% split, Decisions): the procedure is
+  settled on the 55 development videos (Phase A), frozen, then run once on the 219 held-out videos (Phase B). (Before
+  the split: settled label-free on the 14 `full`-only videos, then all 274; withdrawn.)
 
 ### Step 3. Parallax with epipolar geometry (ablation 2)
 
@@ -328,7 +373,8 @@ motion term):
 2. **Mage-VL's DCVC-RT option** (neural codec; has no copied frames).
 3. *Optional:* **motion-magnitude selector** following the paper's description, to show how badly a naive motion-based
    score handles camera motion.
-4. **EpiPEN, homography only:** bit cost, with patches that pass the four Step 2 checks zeroed.
+4. **EpiPEN, homography only:** bit cost, with blocks that are in view and look the same as the warped keyframe
+   demoted (Step 2).
 5. **EpiPEN, homography + epipolar:** as 4, and parallax patches also get a lowered score (Step 3).
 
 Optional, if time allows or as future work: FlashGaze and VideoLLaMA3-7B variants.
@@ -339,9 +385,12 @@ Run each version two ways:
   token counts), with freed slots given to the next-best patches. We want to match the baseline's tc32 accuracy using
   only tc16 or tc8 amounts of tokens.
 - **Flexible budget:** leave freed slots empty, so videos with little new content use fewer tokens instead of being
-  filled up to tc32, tc16 or tc8.
+  filled up to tc32, tc16 or tc8. Mechanism (2026-12-12, Journal "Flexible budget looked into", corrected): keep the
+  baseline's (`readerfix`) picks, drop the demoted ones as single 2×2 blocks **before the vision encoder** (no
+  padding, no partly empty canvases), so the saving covers vision compute as well as language-model tokens.
 
-Test on held-out VSI-Bench videos, plus Charades if time allows. Report:
+Test on the 219 held-out debiased videos (1,928 questions; revised 2026-12-12, Decisions: 20%/80% split; the
+baselines are scored on the same questions), plus Charades if time allows. Report:
 
 - accuracy against the **logged** number of visual tokens (x-axis is actual tokens, not tc), with canvas counts, and
   tokens saved at the same accuracy;
@@ -381,7 +430,15 @@ Facts we have checked, so they don't have to be rediscovered.
   - **Patches are scored by bit cost** (`score_source: bitcost`): how many bits the encoder spent on each block. Motion
     vectors are not used in the default path.
   - It samples 256 frames uniformly (tc32), shifting samples off codec I-frames (`avoid_keyframes`), and resizes to
-    320×416, a 20×26 grid of 16-px patches.
+    320×416, a 20×26 grid of 16-px patches (portrait videos: 416×320, 26×20; see "Frame geometry" below).
+- **Frame geometry (checked 2026-12-12).** 222 of the 274 debiased videos are landscape 640×480 (W×H); **52
+  ARKitScenes videos are portrait, 480×640** (stored that way in the stream: `stream_hw` [640, 480] as H×W, not a
+  rotation flag). In H×W, Mage resizes 480×640 → 320×416 (landscape) and 640×480 → 416×320 (portrait), so x and y
+  scale differently (0.65 along the long side, 0.667 along the short side), and pads the bottom and right to a
+  multiple of 16 (no padding at either size, but the code allows it). Each cache entry's `meta.json`
+  records `orig_hw`, `resize_hw` and `padded_hw`: geometry code must read those, scale with
+  `S = diag(resize_w / orig_w, resize_h / orig_h, 1)` (H_grid = S · H · S⁻¹), and treat padding as never in view.
+  Both orientations give 130 2×2 blocks per frame.
   - Frames are split into groups by a "readiness" rule. **The first frame of each group is kept whole** (520 patches)
     — this is Mage's keyframe, not the codec's I-frame. Other frames in the group contribute selected **2×2 blocks** of
     patches, ranked by bit cost.
@@ -436,8 +493,8 @@ Facts we have checked, so they don't have to be rediscovered.
 
 ## Open questions
 
-- **Dev/held-out split.** Steps 1–2 tune cutoffs on "development videos" and Step 4 tests on held-out videos. Fix the
-  split (by scene, so no video is in both) before looking at any results, and never tune on the held-out part.
+- ~~**Dev/held-out split.**~~ Resolved 2026-12-12: first no split, then (same day) a 20%/80% split by video
+  (`holdstill/splits/`; see Decisions).
 - **Which reported number to match.** What settings produced Mage-VL's 64.3 on VSI-Bench (codec or frames, tc,
   `full` or `debiased`)? Check the Mage paper before comparing in Step 1. Our debiased HEVC tc32 baseline scored
   54.3; the user expects debiased scores to differ from the reported number, so this gap alone is not treated as a
@@ -446,10 +503,11 @@ Facts we have checked, so they don't have to be rediscovered.
   (The message of commit d938b32 states this the wrong way round; this entry is the correct statement.)
 - **Scoring.** VSI-Bench mixes multiple-choice and numeric answers. Use the benchmark's official metrics (accuracy for
   multiple choice, mean relative accuracy for numbers).
-- **B-frames for geometry.** The VSI-Bench files contain B-frames (frames 1 and 19 of `arkitscenes/41069025` are B;
-  other videos not yet checked). Decide: chain homographies using both vector directions, or make a separate
-  no-B-frame encode used only for geometry, with frames aligned to the originals. Either way, map the geometry onto
-  Mage's sampled frame IDs and 320×416 patch grid.
+- **Correspondences for Step 3.** Step 2 uses SIFT matches to the keyframe, which sidesteps the B-frame problem
+  (Decisions 2026-12-12). Step 3's text still finds the epipole from codec motion vectors the warp didn't explain;
+  decide whether it uses the SIFT matches the homography rejected instead. If motion vectors stay: the files contain
+  B-frames (frames 1 and 19 of `arkitscenes/41069025` are B), `ref=3`, so a vector's reference frame is unknown;
+  either handle that or make a no-B-frame encode used only for geometry, frames aligned to the originals.
 - **Default settings.** Mage's config sets codec `patch` 14 and leaves the canvas pixel budget at 4,000,000;
   `inference_base.py` passes 16 and 150,000 (what our script uses, what the cache above was built with, and what the
   six baselines used). Still unconfirmed which of the two Mage's reported numbers used; methods must use the same
@@ -483,6 +541,153 @@ Facts we have checked, so they don't have to be rediscovered.
   it. Its code lives with the baselines (`scripts/evaluation/baselines/`), not in a method folder.
 - **2026-12-12** `scripts/evaluation/` layout: scripts every run uses at the top level, one subfolder per family of
   runs (`baselines/`, later `homography/`, `epipen/`, …) for its queue files and checks.
+- **2026-12-12** Step 2 (homography) is a **preliminary version / ablation**, not the main contribution; its
+  accuracy is not expected to be strong. It estimates each sampled frame's homography from **SIFT** features, not
+  codec motion vectors (the files are x264 with `ref=3`, 3 B-frames and pyramids, so a vector's reference frame is
+  unknown). Pipeline: SIFT on full-resolution frames (640×480; *corrected later that day:* or 480×640, 52 portrait
+  ARKitScenes videos) → 2-nearest-neighbour matching with **Lowe's ratio test at 0.8** (the value given in lecture)
+  → homography fit → trust check (enough inliers, spread over the frame) → each sampled frame matched directly to
+  its group's keyframe (no chaining); the homography is then scaled to Mage's grid (320×416, or 416×320 for
+  portrait; read from each video's `meta.json`, not assumed).
+- **2026-12-12** The homography is fitted with **MAGSAC++** (`cv2.findHomography(..., cv2.USAC_MAGSAC)`, Barath et
+  al., CVPR 2020) with OpenCV's default settings, instead of plain RANSAC with a chosen inlier threshold. MAGSAC++
+  averages over noise levels, so the fit barely depends on a threshold (OpenCV's threshold argument acts only as an
+  upper bound on the noise level). This settles the fit only. Still open, and to be set without answers or accuracy
+  (from inlier-count and coverage distributions, and an elbow analysis of the leftover distances): the trust check,
+  and the cutoff for when a point or patch counts as "explained by the homography" (used by Step 1b and by Step 2's
+  "looks the same"). Parallax is still not modelled by any homography fit; that is Step 3.
+- **2026-12-12** *(Superseded later that day by the 20%/80% split below.)* **Label-free tuning, no dev/held-out
+  split** (user's choice). Every setting of Steps 2–3 (trust
+  check, "explained" cutoff, "looks the same" cutoff, down-weighting) is chosen without answers or accuracy: from
+  distributions and elbow analyses of the measured quantities and by looking at what a setting would drop. All 274
+  debiased videos are used for evaluation, which keeps the comparison as tight as possible (single-run differences
+  of 1–2 points are noise) and comparable with all nine baselines. The 14 videos that are only in the `full` config
+  (48 questions) may be used for extra checks. Accuracy is never used to pick a setting; the accuracy-vs-tokens
+  curve is reported as a result. Why not use the `full` set's other questions for tuning: 2,720 of its 2,768 extra
+  questions are on the same 274 videos, and selection is per video, so tuning on them would tune on the test videos.
+- **2026-12-12** First Step 2 run: **no trust check**, as an ablation, to see the raw effect of the homography.
+- **2026-12-12** **Step 2 pipeline and cutoff rule** (after Codex's review: label-free is not enough; the
+  *procedure* must be frozen before it touches the evaluation videos, then applied unchanged).
+  - Phase A, development: run the pipeline in measure-only mode on the **14 videos that are only in the `full`
+    config** (not among the 274 evaluation videos). From their histograms and drop overlays, settle (1) D or log D
+    and (2) the minimum Otsu separation score. Write both here, then freeze. No setting changes afterwards.
+    (Extended by the second Codex review below: also the minimum eligible-block count and any grey-level ceiling.)
+  - Phase B, evaluation: run once on all 274 debiased videos.
+  - Per video (inside Mage's build, corrected reader): decode the sampled frames at full resolution; per group,
+    keyframe = first usable frame; per other sampled frame: SIFT, ratio test 0.8, MAGSAC++ homography (no trust
+    check; fewer than 4 matches → no homography, frame keeps Mage's choices), scaled to Mage's grid; warp the
+    keyframe (Mage's resized pixels) into the frame; per 2×2 block: *in view* (all of it maps inside the keyframe)
+    and D = mean absolute pixel difference to the warped keyframe (0–255).
+  - Cutoff, per video: Otsu's method on the D (or log D) values of every in-view block of every non-keyframe frame
+    with a homography, selected by Mage or not. If the Otsu separation score (between-class / total variance) is
+    below the frozen minimum, drop nothing in that video.
+  - Drop = in view and D ≤ cutoff: the block's bit-cost score is set to zero (superseded below: *demoted* below all
+    other blocks instead, since zero does not exclude a block). Mage's top-k then runs unchanged
+    (fixed budget: freed slots go to the next-best blocks). Only the keyframe counts as "seen" in this version.
+  - Logged: original and modified scores, per frame homography and match/inlier counts, per block D / in view /
+    dropped, per video cutoff and separation score.
+- **2026-12-12** **Step 2, second Codex review** (Codex approved the design with qualifications; recorded here before
+  the freeze). Status: **checked** = verified in code or data; **adopted** = requirement, no choice involved;
+  **decided** = the user's choice (confirmed 2026-12-12).
+  - **Checked: development videos are scene-disjoint.** The 14 `full`-only videos share no room with the 274
+    evaluation videos: ScanNet `scene0208_00` and `scene0598_02` have no other scan of their room among the
+    evaluation videos; all 11 ARKitScenes ones come from visits with no evaluation video (`visit_id` from ARKitScenes'
+    `3dod_train_val_splits.csv`; their IDs sit within 6–60 of evaluation IDs, but the visits differ). No evaluation
+    room or visit has two evaluation videos, so bootstrapping over videos is bootstrapping over scenes. (Venue, as
+    opposed to visit, is not in that table.)
+  - **Checked: grouping is untouched by construction.** `run_bitcost_readiness` builds every group from the original
+    scores before it calls the selector group by group, and our hook is the selector wrapper in `codec_logging.py`.
+    Consequence for implementation: the per-video cutoff needs D from every group, so it must be computed before the
+    first group's selection (e.g. from the cached frame IDs and groups, then applied in the wrapper).
+  - **Checked: zero is not exclusion.** Mage's top-k always fills the 390-block budget when there are enough
+    candidates, so zeroed blocks are still picked once positive ones run out, and ties among zeros fall to
+    `argpartition` order. Hence:
+  - **Adopted: the operation is called *demotion*** (not "drop"). Logged per video: demotion mask, baseline
+    selections removed, their replacements, demoted blocks still selected. A frame without a homography keeps its
+    own scores but its selections can still change, because other frames' scores changed; the log makes that visible.
+  - **Decided: demoted score = original − (group's highest candidate score + 1)**, instead of zero. Every demoted
+    block then ranks below every non-demoted one, and demoted blocks keep their bit-cost order among themselves, so
+    the tie-break is defined. (Scores are sums of a map clipped to [0, 1], so they are ≥ 0.)
+  - **Adopted: numerical failures keep the original scores** for that frame, logged with a reason: fewer than 4
+    matches, `findHomography` returns `None`, non-finite entries, singular or ill-conditioned matrix (failed
+    inversion), points mapping to infinity (w ≤ 0 or ≈ 0). This adds no inlier-count or coverage threshold, so the
+    "no trust check" ablation stands. The actual OpenCV parameters (method, threshold, confidence, max iterations,
+    SIFT settings, OpenCV version) are written into each run's records, not "defaults".
+  - **Adopted: invariants checked on every Phase B video** against the `readerfix` build of the same tc: same sampled
+    frame IDs, same groups, same keyframes, same good-frame mask, same canvas and token counts; keyframe blocks are
+    never demoted; scores outside the demotion mask equal the baseline's.
+  - **Known weakness (Codex point 1): Otsu separation ≠ redundancy.** A well-separated split can have both classes
+    far from the keyframe (e.g. D clustered at 80 and 120), and the lower class would still be demoted. Accepted for
+    this preliminary ablation and said so in the report. In Phase A, look specifically at videos with high separation
+    **and** high cutoffs; if needed, add an **absolute ceiling on the cutoff** (in grey levels), chosen and frozen
+    there. A separation minimum cannot provide that protection.
+  - **Full Otsu procedure** (decided parts fixed now; *open* parts settled and frozen in Phase A):
+    - transform (*open*): D or `log1p(D)` (handles D = 0). If thresholding in log space, compare in log space; also
+      save the cutoff in grey levels.
+    - histogram (decided): 256 bins over the data's min–max (`skimage.filters.threshold_otsu` default); tie-break:
+      the lowest threshold that maximises between-class variance (skimage takes the first maximum).
+    - separation score (decided): between-class variance / total variance at the chosen threshold (0–1).
+    - fallbacks (decided): demote nothing in a video if it has fewer than a minimum number of eligible blocks, or
+      zero variance, or separation below the frozen minimum. *Open:* the minimum block count and the minimum
+      separation; an absolute grey-level ceiling on the cutoff, if any.
+    - eligible blocks: in-view blocks of non-keyframe frames that Mage's selector considers (good-frame mask) and
+      that have a valid homography and a finite D; the same set the demotion is applied to.
+  - **Decided (user, 2026-12-12): warp, in-view test, SIFT.** All in Mage's grid coordinates, with
+    `H_grid = S · H · S⁻¹` (Technical notes, "Frame geometry"), H mapping keyframe → frame.
+    - warp: `cv2.warpPerspective(keyframe, H_grid, (padded_w, padded_h), flags=INTER_LINEAR,
+      borderMode=BORDER_REPLICATE)`. Edge handling barely matters, since D is computed only for blocks entirely in
+      view; replicate only keeps pixels within half a pixel of the keyframe's edge from blending with black.
+    - in view: map the block's four corners (pixel-edge coordinates, 32×32 px) with H_grid⁻¹ (frame → keyframe).
+      In view iff every corner has w > 0 and lands inside [0, resize_w] × [0, resize_h] (the unpadded keyframe).
+      Exact, not an approximation: w is affine in (x, y), so w > 0 at the corners means w > 0 over the whole block,
+      and the image of the block is then the convex quadrilateral of the mapped corners.
+    - SIFT: `cv2.SIFT_create()` defaults (all features, 3 octave layers, contrast 0.04, edge 10, σ 1.6) on the
+      greyscale full-resolution frame; brute-force L2 matching, `knnMatch(k=2)`, ratio 0.8 (exact and
+      deterministic, unlike FLANN). Settings and the OpenCV version are recorded in each run.
+    - D (decided, user, 2026-12-12): **greyscale**. Both Mage's resized frame and the warped keyframe are converted
+      with `cv2.cvtColor(..., COLOR_BGR2GRAY)` (0.299 R + 0.587 G + 0.114 B); D = mean |difference| over the block's
+      32×32 pixels, in grey levels (0–255). Chosen over the mean of B, G, R: H.264 stores colour at half resolution,
+      so detail is mostly in brightness; colour-only changes are rare in these scenes; SIFT also works on greyscale.
+      A frame-wide exposure change raises D everywhere, which fails safe (nothing demoted).
+  - **Decided (user, 2026-12-12): degenerate fits far from the keyframe are left to the grey-level ceiling.** No
+    trust check and no chaining are added (Journal 2026-12-12, "direct matching to the keyframe fails beyond ~50
+    frames"). Blocks under a bad fit have high D, so the ceiling chosen in Phase A keeps them from being demoted;
+    the ceiling is therefore expected, not optional. Accepted limitation, said so in the report: demotion mostly
+    reaches frames within 1–2 s of their keyframe, and a bad warp over a plain wall or floor can match by chance.
+    The method is known to be limited; no further engineering here.
+  - *(Withdrawn later that day when the user switched to the 20%/80% split: Phase A is redone on the 55
+    development videos and the settings frozen again; `FROZEN_DEMOTE` is unset until then.)*
+    **Step 2 frozen settings (user, 2026-12-12, after Phase A; Journal "Phase A run"):** transform **D**, minimum
+    separation **0.5**, minimum eligible blocks **500**, ceiling **12 grey levels**. In code as
+    `homography_demotion.FROZEN_DEMOTE`, the only settings `eval_mage_vl.py --homography demote` accepts. Why:
+    Otsu cut at 49.5–78.1 (D) and 18.8–49.6 (log1p D) on every development entry, so the ceiling sets the cutoff in
+    all of them and D vs log1p gives identical demotions (D keeps everything in grey levels). Separation was
+    0.62–0.72 and eligible blocks ≥ 1,861, so 0.5 and 500 never trigger there; they guard only against a video
+    with no split or very few measurable blocks. Ceiling 12: just below the 5th percentile of D in frames with
+    < 10 inliers (13.0), near the median under fits with ≥ 30 inliers (12.2); by eye it demotes content already in
+    the keyframe and keeps new content (Journal). In effect the rule is "demote an eligible block if D ≤ 12".
+    Caveat for the report: the development videos are 11 ARKitScenes (5 portrait), 2 ScanNet, 1 ScanNet++;
+    the evaluation set is 139 / 86 / 49. Phase B reports demotion per source.
+  - **Not covered by offline replay:** the dumps let us recompute cutoffs and selections for any setting without the
+    model, but any accuracy for a changed setting needs model inference (and is not used to pick settings).
+  - **Question this experiment answers:** at the same token budget, does per-video Otsu homography demotion pick
+    better blocks than bit cost alone? Token savings (flexible budget) are a separate experiment.
+- **2026-12-12** **20%/80% development / held-out split** (user; supersedes "no split"). The split is
+  `holdstill/splits/` from branch `dev2` (`make_split.py`, seed 429): the 274 debiased videos split by video,
+  stratified by source, 20% development (55 videos, 434 questions: 28 ARKitScenes, 17 ScanNet, 10 ScanNet++),
+  80% held-out (219 videos, 1,928 questions). The Step 2 settings are re-chosen on the 55 development videos (Phase
+  A redone there); Phase B runs once on the held-out videos only (`--ids-file holdstill/splits/heldout_ids.txt`;
+  run names gain `_heldout_ids`), and baselines are compared on the same held-out questions. No room or visit has
+  two debiased videos (checked 2026-12-12), so a by-video split is scene-disjoint. The earlier Phase A on the 14
+  `full`-only videos and its frozen values are withdrawn (kept in the Journal as a record). **Values are chosen
+  label-free on the 55 development videos, as before** (user, 2026-12-12): from the D distributions and by looking
+  at what a setting would demote; the development questions' answers and accuracy are not used. Only the debiased
+  set is used (user): the 14 `full`-only videos are not development material.
+- **2026-12-12** **Step 2 frozen settings (split)** (user, after Phase A on the 55 development videos; Journal
+  "Phase A on the 55 development videos"): transform **D**, minimum separation **0.5**, minimum eligible blocks
+  **500**, ceiling **12** grey levels (`FROZEN_DEMOTE` in `homography_demotion.py`). The same values as the
+  withdrawn ones. On the development videos no entry fails the separation or block-count fallback and every Otsu
+  cutoff (≥ 15.1 on either transform) is above 12, so in effect: demote in-view non-keyframe blocks with D ≤ 12.
 
 ## Journal
 
@@ -682,6 +887,156 @@ Facts we have checked, so they don't have to be rediscovered.
   runs; lock files left out) and extended its README: rows in the baselines table, a section on the copied-frame bug
   and the comparison above, the `reader_fix` record field, and a corrected GPU note (the released tc16/tc8 runs also
   used 40 GB and PCIe A100s). Commit `21ed4bbf`.
+- Second Codex review of the Step 2 design: approved with qualifications, recorded under Decisions ("Step 2, second
+  Codex review"). Checked three of its points: the 14 development videos are scene-disjoint from the 274 (ARKitScenes
+  visit IDs from the public split table; ScanNet room numbers); grouping is built before the selector runs, so
+  demotion inside the selector cannot change groups; Mage's top-k fills its budget even with zero scores, so a zeroed
+  block is demoted, not excluded.
+- The user confirmed the three proposals from that review: demotion as original − (group's highest score + 1),
+  skimage Otsu defaults (256 bins, first maximum) with separation = between-class / total variance, and the
+  demote-nothing fallbacks. Brought the stale parts of this doc in line with the Step 2 decisions (Core loop, Plan
+  Step 2, Step 4 version 4) and turned the B-frames open question into "correspondences for Step 3". Not committed
+  (the user commits).
+- Found 52 portrait (480×640) ARKitScenes videos among the 274; Mage gives them a 416×320 canvas (26×20 grid). The
+  design had assumed 640×480 everywhere; corrected (Technical notes, "Frame geometry": geometry code reads each
+  entry's `meta.json` and scales x and y separately). Installed scikit-image 0.26.0 in the `mage` env (numpy still
+  1.26.4, `codec_selector` imports) and added it to README step 2. Recorded the warp, in-view test and SIFT
+  settings as decided, then D on greyscale (user's choice).
+- **Implemented Step 2** (`scripts/evaluation/homography/`, see [Code](#code)); installed matplotlib 3.11.2 (README
+  step 2). Tested on development video scannet/scene0208_00, tc32, local (login node):
+  - Native frames come from Mage's own reader at native size. Checked first on 24 frames: its numbering matches
+    PyAV's (own frame 2–4 grey levels apart, neighbours 20–53; the difference is colour conversion). In the build,
+    every native frame shrunk to Mage's size is within 0.42 grey levels of Mage's frame (guard: 10).
+  - Builds: plain reader fix 4.8 s; measure 18 s (native read 3.3 s, SIFT + fits 8.7 s); same 8 groups and 4,160
+    visual tokens. `homography_check.py`: OK for measure (selection identical to the baseline) and demote.
+  - Demote, placeholder settings for the mechanics only (D, separation ≥ 0.5, ≥ 100 blocks, ceiling 15): 1,349
+    blocks demoted, 98 of 3,120 selected blocks replaced, 0 demoted blocks still selected, tokens unchanged.
+  - **Finding: direct matching to the keyframe fails beyond ~50 frames.** This video's groups span up to ~400
+    frames. By distance to the keyframe: 1–20 frames: median 66 inliers, median D 14.6; 20–50: 18, 35; 50–100: 10,
+    50; 100+: 6, 60–68. Far frames get degenerate homographies (5–8 MAGSAC++ inliers, a sliver of the keyframe
+    stretched over the frame) that pass every numerical check and count as "in view". Their D is high (40–150), but
+    they dominate the distribution: Otsu cuts at 76 grey levels on D (37.6 on log1p D), which would demote blocks
+    that look nothing like the keyframe (Codex's point 1). 30 of 248 frames failed numerically (22 singular, 8
+    inconsistent w), all far from their keyframe. User's decision: leave it to the Phase A ceiling (Decisions).
+- **Phase A run** (job 19513538, gputest, 11 min, status 0): 14 development videos × tc32/16/8, baseline and
+  measure builds, 0 errors, 42/42 invariant checks OK, pictures for all 42 entries (`results/homography_inspect/`).
+  - Measure build 13–18 s at tc32 (plain build 2–5 s), 5–9 s at tc8. Frames failing numerically: 7–55% per entry.
+  - Otsu, every entry: cutoff 49.5–78.1 grey levels on D (median 64), 18.8–49.6 on log1p D (median 28.8);
+    separation 0.62–0.72 (D) and 0.59–0.74 (log1p); eligible blocks ≥ 1,861 per entry. So Otsu always cuts far
+    above where blocks look alike, and separation barely varies between videos.
+  - D of eligible blocks (298,432) by the frame's MAGSAC++ inliers, percentiles 5/25/50/75/95: ≥ 30 inliers
+    (57k blocks) 2.6/6.2/12.2/22.6/52.2; 10–29 (58k) 6.4/18.4/36.8/65.4/121; < 10 (183k) 13.0/34/55.5/84/137.
+  - Candidate ceilings, all entries pooled (share of eligible blocks at or below it / share of those in frames with
+    < 10 inliers / Mage's selected in-between blocks affected): 10: 12.0% / 16% / 2.8%; 12: 14.9% / 18% / 3.9%;
+    15: 19.0% / 21% / 5.5%; 20: 25.3% / 25% / 8.0%.
+  - By eye at 12 (7 frames: 3 good fits, 4 with < 10 inliers): good fits demote content that is in the keyframe and
+    keep new content (D 15–30 at a frame's new edge); low-inlier frames close to their keyframe (6–7 frames;
+    plain bathtub, wallpaper: few SIFT features) are roughly aligned and demote the same surfaces; a degenerate
+    fit 144 frames away lets through one block (plain dark ceiling, D 11) out of ~50.
+- **Settings frozen** (user): D, separation 0.5, 500 blocks, ceiling 12 (Decisions, "Step 2 frozen settings").
+- **Phase B prepared.** `--homography demote` in `eval_mage_vl.py`, queue `homography/homography_debiased.txt`
+  (tc32 12 shards, tc16/8 8 shards). Local test (H100 login node), 6 debiased questions on 3 ARKitScenes videos at
+  tc32, results in scratch: 0 errors, all logging files; tokens 4,160 = the readerfix run's for each video, same
+  groups; demoted 855 / 2,045 / 3,088 blocks, 46 / 128 / 295 of 3,120 picks replaced, none still selected, no
+  fallback; build 12–19 s per video. `homography_check.py` flagged original scores differing from the readerfix
+  entries by up to 2.4e-4 in 2 videos: float rounding between machines (those entries were built on cluster nodes;
+  a plain build on the same machine matches exactly), no selection affected. The check now compares scores with a
+  1e-3 tolerance (as `reader_fix.py`); all 3 test entries and all 42 Phase A entries pass. Queue dry run OK; it
+  created `results/mage_vl_codec_hevc_readerfix_homography_tc32_debiased/run.json`, as every dry run does.
+- Codex review of Phase B: the baseline check ran only in Phase A, not in the evaluation path. Now every homography
+  entry is checked against its reader-fixed entry before use (built or reused), and refused on failure. Tests: 6
+  questions from reused entries: all answered, checks passed; a scratch copy of one video's entries with one block
+  added to the stored baseline's selection: the question errored ("fails the check against its reader-fixed
+  baseline: baseline replay differs") and the shard exited non-zero. All 822 baseline entries exist with their dumps.
+- **Switched to the 20%/80% split** (user; pulled `dev2`: `holdstill/splits/`, Decisions). Withdrew the frozen
+  values (`FROZEN_DEMOTE = None`; `--homography demote` refuses to run until re-frozen); removed the tc32 results
+  folder the dry run had claimed (it held only `run.json`). Run names now include the ids file's name
+  (`..._debiased_heldout_ids`; runs without one unchanged); the Phase B queue uses the held-out ids.
+  `homography_build.py` takes `--videos-file`, `--num-shards/--shard`, `--check`, `--inspect N` (one summary file
+  per shard); `phase_a.slurm` is now a job array over a videos file. Local test on one development video
+  (arkitscenes/41069025, tc32): build 20 s, check OK, pictures written; demote refused; run names as above.
+- **Phase A on the 55 development videos** (job 19536285, 6-task array, user-submitted). All 165 measure entries
+  built; 20 were refused by the check with "group specs differ". Cause: float rounding again, this time in the
+  readiness statistics stored in `group_specs` (score sum 344693.22 vs 344693.19, baseline built on another node).
+  Group bounds, stop reasons and selected frames were identical. `homography_check.py` now compares `group_specs`
+  exactly except floats (rtol 1e-5). Rechecked all 207 measure entries (165 + the 42 withdrawn ones): all pass.
+  Drew the 20 missing pictures locally (3 s each).
+  - Otsu on all 165 entries: cutoff 41.8–96.7 grey levels on D (median 70.7), 15.1–49.3 on log1p D (median
+    27.5); separation 0.62–0.77 (D), 0.56–0.80 (log1p); eligible blocks ≥ 1,237. No entry has separation < 0.5.
+    By source, median cutoff on D: ARKitScenes 66.9, ScanNet 73.2, ScanNet++ 76.4.
+  - Frame status (all): ok 18,932, few matches 1,126, no homography 1,294, singular 1,887, inconsistent w 455.
+  - D of eligible blocks by inliers, percentiles 5/25/50/75/95: ≥ 30 (225k blocks) 1.8/4.3/9.1/20.4/56.2;
+    10–29 (240k) 4.3/15.6/35.6/66.2/131; < 10 (787k) 11.8/33.6/56.9/89.3/149. Per source, ≥ 30 inliers medians:
+    ARKitScenes 8.1, ScanNet 9.0, ScanNet++ 16.3.
+  - Mage's non-keyframe picks with D ≤ ceiling (all sources; tc32 / tc16 / tc8): 10: 6.1/3.6/2.5%;
+    12: 7.6/4.5/3.1%; 15: 9.5/5.6/4.0%; 20: 12.3/7.4/5.6%. At 12 by source, tc32: ARKitScenes 7.0%, ScanNet 11.4%,
+    ScanNet++ 2.6%.
+- **Settings re-frozen** (user): D, 0.5, 500, 12 (Decisions, "Step 2 frozen settings (split)"). Phase B queue dry
+  run OK. Local test (H100 login node; note: set `ONLINE_CODEC_CACHE_DIR=$PWD/cache/online_codec` as the Slurm
+  script does, otherwise the cache goes to `hf_cache/` and the check finds no baseline): 6 held-out questions on 4
+  ARKitScenes videos at tc32, all answered, all logging files; visual tokens equal to the readerfix run's; no
+  fallback; 112–295 of 3,120–3,510 picks replaced, none demoted still selected. Total input tokens differ by 0–90
+  per video (same for both questions of a video): Mage's processor writes a timestamp before each run of
+  consecutive tokens from one frame (`_timestamp_runs` in `codec_video_processing_mage_vl.py`), so the text depends
+  on which frames get picks.
+- **Flexible budget looked into** (user asked, before Phase B). What Mage allows: each group always gets
+  `images_per_group` canvases (keyframe + selected blocks), empty slots filled with black patches at position −1;
+  the processor drops only canvases that are entirely padding and **rejects a partly padded canvas** ("encountered
+  half-padding canvas"). Two ways to leave demoted slots empty: (a) drop whole canvases (works with Mage as is);
+  (b) drop single LLM tokens after the vision encoder (one 2×2 block = one merged token; needs a hook that filters
+  the merged embeddings and the processor's per-timestamp `<|image_pad|>` counts; looks feasible, not built).
+  Offline on the 165 development entries, ceiling 12, keeping Mage's picks minus the demoted ones: (b) saves 5.7% /
+  3.3% / 2.3% of visual tokens at tc32/16/8 (ScanNet 8.6% at tc32, ScanNet++ 1.9%); (a) saves 1.25% / 0.43% / 0%
+  of canvases (a canvas is dropped only if ≥ 130 of a group's 390 picks are demoted). So with the homography
+  version, a flexible budget saves little; it matters only if Step 3 demotes much more.
+  - *Corrected later that day:* the two ways above missed a third: **(c) drop single 2×2 blocks before the vision
+    encoder.** The model does not need full canvases (checked in `modeling_mage_vl.py`). The vision RoPE is built
+    from each patch's explicit (frame, row, column) (`forward_from_positions`); the merger takes 4 consecutive
+    patches, and every merge unit on Mage's canvases is one aligned 2×2 block from one frame (0 misaligned of 1,040
+    on a development entry); the language model uses plain 1D positions. Vision attention runs **per canvas**
+    (each canvas is its own image, `grid_thw` row `[1, h, w]`, so `frame_windows_size = 4` never splits anything),
+    and the per-image split also comes from `grid_thw`. A canvas with k kept tokens can therefore be passed as
+    `[1, 2, 2k]`, with only its kept patches' pixels and positions: windows, split and token count all come out
+    right with no change to the model. The half-padding error is a check in Mage's processor
+    (`drop_padding_canvases`), not a model limit. Unlike (b), dropped blocks never reach the vision encoder, so it
+    saves vision compute as well as language-model tokens (the same 5.7% / 3.3% / 2.3% of tokens at ceiling 12).
+    Caveat: kept tokens attend to fewer neighbours on their canvas than in training, so their embeddings shift
+    somewhat; the prototype measures by how much. Prototype: `scripts/evaluation/flexible/` (Code).
+- **Token-drop prototype** (option c; `flexible/prototype_token_drop.py`, local H100, tc32, reader-fixed canvases,
+  demotion = frozen rule recomputed from the Phase A measure entries). Development videos arkitscenes/41069025,
+  scannet/scene0030_02, scannetpp/1ada7a0617:
+  - Plumbing: the drop path with nothing dropped gives identical prompt ids, pixels, positions and vision embeddings
+    (bit-exact) on all three.
+  - Dropped 46 / 286 / 30 of 4,160 tokens (1.1% / 6.9% / 0.7%; no canvas emptied). Prompt `<|image_pad|>` count,
+    pixel rows, grid patches and positions all agree; the model answers normally.
+  - Kept tokens' vision embeddings vs the full input, cosine: median 1.000 (canvases that lost nothing are untouched,
+    since attention is per canvas), 5th percentile 0.992 / 0.949 / 0.995, minimum 0.72–0.75. So tokens next to
+    dropped blocks shift noticeably; the effect grows with how much is dropped.
+  - Vision encoder 84 ms → 82 / 78 / 83 ms per question: it is a small part of the cost at this scale, so the saving
+    is mainly language-model tokens.
+  - Raw answers (2 questions per video, not scored, too few to mean anything): 3 of 6 changed, 2 of them on the
+    ScanNet video with the most drops.
+  - Offline: the stored `demoted` of all 329 Phase B demote entries built so far equals the frozen rule recomputed
+    from their D, so a held-out flexible run can read the demote entries directly.
+- **Phase B done** (Step 2 homography, fixed budget, 219 held-out videos, 1,928 questions; queue
+  `homography_debiased`, all three runs complete by ~00:30 on 2026-12-13, 0 errors, no video fell back). Compared with
+  the `readerfix` baselines on the same questions (`compare_runs.py`, paired bootstrap over videos, 1,000 resamples,
+  seed 0; `results/comparisons/homography_vs_readerfix_tc*_heldout.json`):
+
+  | tc | readerfix | homography | diff [95% CI] | tokens (both) | in-between picks replaced | questions changed |
+  |---|---|---|---|---|---|---|
+  | 32 | 55.91 | 56.22 | +0.30 [−0.68, +1.20] | 4,301 | 7.2% (51,295 / 709,020) | 325 |
+  | 16 | 50.50 | 50.11 | −0.38 [−1.36, +0.51] | 2,128 | 3.9% (13,809 / 351,390) | 329 |
+  | 8 | 47.61 | 47.43 | −0.17 [−1.35, +1.15] | 1,065 | 2.6% (4,442 / 173,550) | 309 |
+
+  By source every interval contains 0 (largest: ARKitScenes tc32 +0.82 [−0.74, +2.37]). Per-task differences of up
+  to ±4 points (relative direction −3.9 at tc16, +2.5 at tc8) flip sign between budgets: noise. Reading: at the same
+  token count, demoting what the keyframe already shows and refilling with the next bit-cost blocks neither helps nor
+  hurts measurably. Expected, given how little changes (5.4% / 2.9% / 1.9% of all visual tokens); ~16% of questions
+  change score anyway, which is the run-to-run variation the earlier comparison showed. Token counts are identical
+  by construction, so this run says nothing about savings (that is the flexible budget). 920 / 210 demoted blocks
+  were still selected at tc32 / tc16 (groups whose non-demoted candidates ran out). Not uploaded yet.
+
 
 ### 2026-12-11
 
