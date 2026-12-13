@@ -9,7 +9,7 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
 
 ## Status
 
-*Last updated 2026-12-12.*
+*Last updated 2026-12-13.*
 
 - **Stage (2026-12-12):** nine baselines are done (debiased): HEVC and DCVC-RT as released, plus HEVC with frame
   reading corrected (`readerfix`), each at tc32/16/8 (scores in the Journal). All are in the public HF dataset
@@ -34,15 +34,15 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   1. **Split adopted (2026-12-12, Decisions):** 55 development / 219 held-out debiased videos
      (`holdstill/splits/`). Phase A on the 55 is done and the settings are frozen (D, 0.5, 500, 12; Decisions).
      **Phase B done (2026-12-13):** no measurable difference from the `readerfix` baselines at any budget
-     (tc32 +0.30 [−0.68, +1.20], tc16 −0.38, tc8 −0.17; Journal "Phase B done"). Still to do: upload the three runs.
+     (tc32 +0.30 [−0.68, +1.20], tc16 −0.38, tc8 −0.17; Journal "Phase B done"). Uploaded to `homography/`.
   2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few videos, on
      reader-fixed builds (in released builds, a copied frame's bit cost belongs to another frame).
   3. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
-  4. **Flexible budget:** token drop before the vision encoder is prototyped and checked (`flexible/`, Journal
-     "Token-drop prototype"). To run it on the held-out videos it still needs an `eval_mage_vl.py` option, run naming
-     and logging of the dropped blocks (user to decide).
+  4. **Flexible budget:** `--flexible` (token drop before the vision encoder), tc32 held-out run submitted
+     2026-12-13 (job 19543607; expected 5.5% fewer visual tokens). Then compare with `readerfix` tc32
+     (`compare_runs.py`) and upload under `flexible/`.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -145,7 +145,14 @@ directly in `scripts/evaluation/`; what only one family of runs uses (queue file
     measure builds, invariant check, pictures.
   - `homography_inspect.py`: Phase A pictures (D histograms with Otsu cutoffs, match quality against distance to the
     keyframe, per-frame panels: frame | warped keyframe | difference | blocks).
-- **`flexible/`** (flexible budget, prototype 2026-12-12; not wired into `eval_mage_vl.py` yet).
+- **`flexible/`** (flexible budget; prototype 2026-12-12, in `eval_mage_vl.py` since 2026-12-13).
+  `eval_mage_vl.py --reader-fix --flexible` (not with `--homography`) installs `token_drop` with the frozen demote
+  tag; the video's demote entry must already exist (built by the `--homography demote` run of the same tc), nothing
+  is rebuilt. Run names gain `_flexible` (`mage_vl_codec_hevc_readerfix_flexible_tc32_debiased_heldout_ids`);
+  `run.json` holds `flexible` (source tag and the demote settings). Video records get `flexible` (decision, tokens
+  and canvases before/after) and `.npz` arrays `f_kept_positions` / `f_dropped_positions` (frame, row, col per
+  patch, as fed to the model); each question gets `n_flexible_dropped_tokens`. Queue file: `flexible_debiased.txt`
+  (tc32 only).
   - `token_drop.py`: `install(processor, source_tag)` wraps four helpers of Mage's codec processor module
     (`process_codec_video`, `drop_padding_canvases`, `codec_image_processor_outputs`,
     `codec_positions_for_processor`) and drops the baseline picks that the frozen Step 2 rule demotes, as whole 2×2
@@ -1035,7 +1042,23 @@ Facts we have checked, so they don't have to be rediscovered.
   hurts measurably. Expected, given how little changes (5.4% / 2.9% / 1.9% of all visual tokens); ~16% of questions
   change score anyway, which is the run-to-run variation the earlier comparison showed. Token counts are identical
   by construction, so this run says nothing about savings (that is the flexible budget). 920 / 210 demoted blocks
-  were still selected at tc32 / tc16 (groups whose non-demoted candidates ran out). Not uploaded yet.
+  were still selected at tc32 / tc16 (groups whose non-demoted candidates ran out).
+
+### 2026-12-13
+
+- Uploaded the three Phase B runs to `dl3533/cos429` under `homography/` (466 / 458 / 458 files, no lock files) and
+  the three comparison files under `homography/comparisons/`; added a "Homography (Step 2)" section to its README
+  (method, settings, results table, extra record fields).
+- **Flexible budget wired in** (`eval_mage_vl.py --flexible`, Code). `token_drop` now also checks that the
+  canvases hold exactly as many in-between blocks as the entry has baseline picks, and records the kept and dropped
+  positions. Expected saving, computed from the Phase B demote entries before running (picks that are demoted, over
+  the readerfix tokens): **5.5%** of visual tokens at tc32 (ScanNet 9.2%, ARKitScenes 4.5%, ScanNet++ 2.2%); per
+  video median 4.0%, 90th percentile 11.2%, maximum 28.8%.
+- Test, 6 held-out questions (gputest job 19543491; the login H100 was taken by another user's vLLM server): 0
+  errors; on every question readerfix tokens − flexible tokens = logged drop (112–295 per video) = the count from
+  the demote entry; keyframe tokens and canvases unchanged; all 6 answers equal the readerfix run's.
+- Submitted the flexible tc32 run on the held-out videos (`submit_queue.sh flexible/flexible_debiased.txt`; job
+  19543607, 8 shards).
 
 
 ### 2026-12-11
