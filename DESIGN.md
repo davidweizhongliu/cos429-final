@@ -1513,6 +1513,17 @@ Facts we have checked, so they don't have to be rediscovered.
   16–22 s on 4 CPUs). (3) `submit_eval.sh --dry-run` on a fixed and a flexible line: correct sbatch commands.
   Codex independently checked the flexible path on a development video at tc8 (1,040 → 952 tokens: 60 by Step 2,
   28 more by Step 3; alignment and whole merge units kept; Step 3 time recorded; homography-only CLI unchanged).
+- **HF README rewritten** (user: one main table; the method tables lacked `readerfix`'s tokens). One results table
+  on the 1,928 held-out questions, grouped by tc: `readerfix` (reference, with tokens), released HEVC, DCVC-RT,
+  homography fixed and flexible, each with score, difference to `readerfix` (95% interval), mean tokens and token
+  change. The released and DCVC-RT runs were rescored on the held-out questions for it
+  (`results/comparisons/{hevc,dcvcrt}_vs_readerfix_tc{32,16,8}_heldout.json`, uploaded to `baselines/comparisons/`):
+  released − `readerfix` −1.13 [−2.78, +0.43] / +1.27 [−1.03, +3.40] / −2.82 [−5.32, −0.25] at tc32/16/8 (over
+  all 274 videos it was −1.35 / +1.09 / −2.81, same signs); DCVC-RT −0.99 / +1.64 / −0.62, no interval excluding 0.
+  Method sections keep only descriptions and fields. HF commit `83fb6c2`. EpiPEN rows are added when Phase B ends.
+- **Phase B of EpiPEN launched** by the user (`submit_queue.sh scripts/evaluation/epipen/epipen_debiased.txt`; first
+  run job 19553704, 16 shards). First shards: no errors; 75 of 142 questions after 7.6 min (the first 25 took
+  5.5 min, including model loading), so a tc32 shard takes roughly 12–15 min, within the 30-min limit.
 - **Greedy decoding enforced** (Codex review): `do_sample` was read from the YAML but not recorded in `run.json`.
   `eval_mage_vl.py` now refuses any value but false (Decisions). Tested: with `do_sample: true` in a temporary
   YAML edit the parser refuses; YAML restored.
