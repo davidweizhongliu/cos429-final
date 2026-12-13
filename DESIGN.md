@@ -24,7 +24,7 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
   | `readerfix` baseline (held-out) | 55.91, 4,301 tokens | 50.50, 2,128 tokens | 47.61, 1,065 tokens |
   | Homography, fixed | 56.22, +0.30 [−0.68, +1.20] | 50.11, −0.38 [−1.36, +0.51] | 47.43, −0.17 [−1.35, +1.15] |
   | Homography, flexible | 56.05, +0.14 [−0.69, +0.96], −4.7% tokens | 51.60, **+1.11 [+0.32, +1.89]**, −2.4% tokens | 47.27, −0.34 [−1.02, +0.37], −1.5% tokens |
-  | Full EpiPEN, fixed / flexible | to build (Step 3) | | |
+  | Full EpiPEN, fixed / flexible | built and tested, not run (Phase B awaiting go-ahead; Next 6) | | |
 
   Reading: the homography alone reaches few blocks (2–7% of in-between picks), so at a fixed budget it changes
   nothing measurable; leaving the demoted blocks out costs no measurable accuracy at 1.5–4.7% fewer tokens. The tc16
@@ -62,16 +62,27 @@ Setup commands live in [README.md](README.md); the original pitch is in [project
      (`holdstill/splits/`). Phase A on the 55 is done and the settings are frozen (D, 0.5, 500, 12; Decisions).
      **Phase B done (2026-12-13):** no measurable difference from the `readerfix` baselines at any budget
      (tc32 +0.30 [−0.68, +1.20], tc16 −0.38, tc8 −0.17; Journal "Phase B done"). Uploaded to `homography/`.
-  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23) on a few videos, on
-     reader-fixed builds (in released builds, a copied frame's bit cost belongs to another frame).
+  2. [Step 1b premise check](#step-1b-premise-check-before-building-steps-23): *moved to end-of-project analysis
+     (2026-12-13, Decisions)*; Step 3 is built regardless. Use reader-fixed builds when it is run.
   3. New method runs: add a subfolder `scripts/evaluation/<method>/` with its queue file, run it with
      `submit_queue.sh` (after an explicit go-ahead), and upload each run to its own folder in `dl3533/cos429`.
      Build them on the corrected reader (`--reader-fix`) and compare mainly with the `readerfix` baselines.
   4. **Flexible budget:** done at tc32/16/8 (table above), uploaded under `flexible/` with its comparisons.
      The tc16 +1.11 is reported as found (see the reading above); testing whether it generalizes needs new data,
      not a rerun.
-  5. **Step 3 (full EpiPEN)** is the next design work, informed by the Step 1b check; it reuses the fixed and
-     flexible machinery unchanged.
+  5. **Step 3 (full EpiPEN) is built** in `EpiPEN/` (Code) and passes its synthetic, byte-identity and
+     invariant checks (Journal "Step 3 built"). **Search range decided (user, 2026-12-13): fixed ±32 grid px**
+     (Decisions); the per-frame range collapsed. Built with it on two videos (Journal "Fixed range built"): checks
+     pass. Step 3 adds 2,039–2,301 demotions to Step 2's 2,045–3,406 per video, and replaced baseline picks go from
+     128–286 to 291–454. It runs in 22–30 s per video (101 s before). Whether those demotions are real parallax or
+     chance matches is end-of-project analysis (10% of them sit at the ±32 edge); no Phase A gate (user, Decisions).
+  6. **Ready for Phase B (awaiting go-ahead):** `submit_queue.sh epipen/epipen_debiased.txt` runs fixed tc32/16/8
+     (`--homography epipen`), then flexible tc32/16/8 (`--flexible epipen`, added 2026-12-13), on the held-out
+     videos. Tested locally end to end (Journal "Flexible EpiPEN wired in"); `submit_eval.sh --dry-run` of both
+     kinds of line is fine (the dry run already claimed the two tc32 results folders).
+  7. End of project: the Step 3 analysis (overlays, best shifts, low-parallax frames) and the Step 1b premise check.
+- **Uncommitted:** the Step 3 code, `hyperparameters.{py,yaml}` and `scripts/evaluation/epipen/` are untracked; the
+  homography and evaluation edits since commit `7a89093` are unstaged.
 - **Blockers:** none.
 
 ## Run logging requirements
@@ -141,7 +152,29 @@ Cache entries built before logging have no score dump; they are deleted and rebu
 
 ## Code
 
-Method code lives in top-level folders named after the method (`homography/` now; Step 3 alongside); everything
+**`EpiPEN/` (Step 3, built 2026-12-13):** `epipen_settings.py` (mode `epipen`, `FROZEN_EPIPEN`, cache tag; entries under
+`<cache>/reader_fix/epipen/<tag>/`), `epipen_geometry.py` (F fit, F to the grid, search range, epipole, line search),
+`epipen_output.py` (`epipen_epipolar.{npz,json}`), `epipen_demotion.py` (Step 2's `Demotion` + Step 3 in `on_groups`;
+demoted = Step 2 OR Step 3; Step 2's files keep their names). Hooks in Step 2's code, none changing its output:
+`measure_frame` keeps its matches in memory, `on_groups` keeps the greys, `install` takes a state class, selection
+demotes in any mode but measure. `codec_logging.method_module` dispatches on the mode; `eval_mage_vl.py --homography
+epipen`; `homography_build.py --mode epipen` (and `--log-dir`); `scripts/evaluation/epipen/epipen_check.py` runs
+after `homography_check.py` on every EpiPEN entry. Flexible budget: `eval_mage_vl.py --reader-fix --flexible epipen`
+(run names `..._readerfix_epipen_flexible_tc<N>_...`; `token_drop.SOURCE_FOLDERS` picks `epipen/` from the tag's
+mode; plain `--flexible` is unchanged and means Step 2). Phase B queue: `scripts/evaluation/epipen/epipen_debiased.txt`
+(fixed tc32/16/8, then flexible tc32/16/8).
+
+**All hyperparameters are in `hyperparameters.yaml`** at the repo root (user, 2026-12-13; read through the small
+loader `hyperparameters.py`, which also checks that Step 3's F threshold still follows from Step 2's): evaluation settings, Mage's
+inherited codec settings (reference only), Step 2's fixed procedure and frozen cutoff, Step 3's planned settings and
+the bootstrap. `homography_settings.py`, `homography_frames.py`, `eval_mage_vl.py`, `compare_runs.py`,
+`homography_build.py` and `prototype_token_drop.py` read their values from it; change a value only in the YAML. Each value
+is marked chosen, preset, mirror (copies a fact about Mage) or planned. Step 2's values are hashed into the cache tag.
+
+Method code lives in top-level folders named after the method: `homography/` (Step 2, ablation 1, and the parts
+Step 3 shares: SIFT matching, warp, cutoff) and `EpiPEN/` (user, 2026-12-13: Step 3 and the code combining Step 2's
+and Step 3's demotions into full EpiPEN; imports from `homography/`; also holds the user's `panorama.py` and
+`utils.py`, COS 429 homework code with an affine RANSAC, so EpiPEN/ goes at the end of sys.path); everything
 that runs, checks and scores it is under `scripts/evaluation/` (user, 2026-12-13). Run from the repo root; usage is also in README step 6. Scripts every run uses sit
 directly in `scripts/evaluation/`; what only one family of runs uses (queue files, checks) goes in its own subfolder:
 `baselines/` now, `homography/`, `epipen/` etc. as they come.
@@ -359,6 +392,8 @@ vectors with chained homographies; neither is used now):
 
 ### Step 1b. Premise check (before building Steps 2–3)
 
+*2026-12-13: now end-of-project analysis, not a gate (Decisions); Step 3 is built regardless.*
+
 Bit cost may already discount pure pans. In a clean pan, motion compensation leaves small residuals, and the encoder
 codes neighbouring motion vectors predictively (H.264 skip/direct modes and motion-vector prediction; HEVC merge mode),
 so a whole field of identical vectors also costs few bits. If so, Mage already treats a simple pan as cheap, and the
@@ -385,7 +420,11 @@ those entries are the full specification.* A preliminary version: its accuracy i
 - **Geometry from SIFT, not codec motion vectors.** The files are x264 with `ref=3`, 3 B-frames and pyramids, so a
   vector's reference frame is unknown. SIFT on full-resolution frames (640×480, or 480×640 for portrait videos),
   Lowe's ratio test at 0.8, homography fitted with MAGSAC++ (OpenCV), then scaled to Mage's grid using the sizes in
-  that video's `meta.json` (Technical notes, "Frame geometry").
+  that video's `meta.json` (Technical notes, "Frame geometry"). Inlier threshold 3.0 native px of reprojection
+  error (OpenCV's default; MAGSAC++ treats it as the largest noise level considered), maxIters 2000, confidence
+  0.995. It implies a feature-position noise σ = 3.0 / √5.991 ≈ 1.23 px (Hartley & Zisserman: 95% of correct
+  matches kept for a point constraint, χ² with 2 degrees of freedom), which Step 3's threshold reuses. All values:
+  `hyperparameters.py`.
 - **Reference is the group's keyframe**, matched directly (no chaining through in-between frames).
 - **No trust check** in the first run (ablation). A frame whose fit fails numerically keeps its original scores.
 - **Base score is bit cost.** A 2×2 block is **demoted** (ranked below every non-demoted block, original order kept)
@@ -400,19 +439,85 @@ those entries are the full specification.* A preliminary version: its accuracy i
 ### Step 3. Parallax with epipolar geometry (ablation 2)
 
 When the camera moves sideways or forward, closer objects shift more than farther ones, so the Step 2 warp can't
-explain them. For anything that isn't moving, this extra shift always points along a line through one shared point,
-the epipole, which marks the direction the camera is travelling. Finding it separates "nearby but still" from
-"actually moving".
+explain them. For anything that isn't moving, this extra shift lies along the point's epipolar line, the line
+through the epipole (the image of the other camera position). Searching along that line finds still scenery at
+other depths that Step 2 misses.
 
-- **Find the epipole.** For each motion vector the warp didn't explain, draw the line through where the warp expected
-  the content and where it actually is. Use RANSAC to find the point most of these lines pass through.
-- **Decide whether to use it.** Use the epipole for a frame only if many lines pass through it and they come from all
-  over the frame. Otherwise the leftover motion is probably one moving object, so use Step 2 alone for that frame. We
-  take this simpler approach because motion-vector errors will probably be too many for methods like GRIC to work.
-- **Lower the score of parallax patches.** If the warp didn't explain a patch but its line passes through the
-  epipole, it is probably nearby scenery that isn't moving. Multiply its importance score by a factor between 0 and
-  1, so it is kept only when there is room. With a top-k budget this lowers its rank; with an adaptive budget and a
-  fixed threshold it can fall below the threshold and be dropped.
+*Design 2026-12-13, decided with the user (Decisions): SIFT correspondences (not codec motion vectors: B-frames
+and `ref=3` leave a vector's reference frame unknown); a search along each block's epipolar line; **no trust check**
+(the plain version first; trust checks are planned add-ons, Open questions); a fixed search range of ±32 grid px
+(*changed 2026-12-13 from a per-frame range, which collapsed; Decisions*); Step 2's cutoff reused; settings preselected, not tuned. Code in `EpiPEN/` (Code). Corrected
+after Codex review the same day: coordinate conventions, Step 2 kept explicitly, fallbacks, wording. The original
+text (epipole from motion vectors, score multiplied by a factor in (0, 1)) is replaced; see the Journal.*
+
+**Conventions.** Step 2's H maps keyframe → frame (`cv2.findHomography(pts_key, pts_frame)`, native pixels), so a
+frame point c is predicted in the keyframe at H⁻¹c. F is fitted to the same (keyframe, frame) matches, so
+x_frameᵀ F x_key = 0, and the epipolar line in the keyframe of a frame point c is l = Fᵀc (OpenCV's convention).
+Both are fitted in native pixels and moved to Mage's grid with the same scale matrix A (`scale_matrix`; keyframe and
+frame have the same size): H_grid = A H A⁻¹ as in Step 2, and F_grid = A⁻ᵀ F A⁻¹ (a line transforms differently
+from a point).
+
+Per frame, against its group's keyframe, after Step 2:
+
+1. **Fit F.** `cv2.findFundamentalMat(pts_key, pts_frame, cv2.USAC_MAGSAC, ransacReprojThreshold=2.40,
+   confidence=0.995, maxIters=2000)` on the ratio-0.8 matches. Threshold derived, not copied (user, 2026-12-13): F
+   is scored by distance to the epipolar line (OpenCV: Sampson-type, native px), a constraint in one direction,
+   so with Step 2's implied noise σ ≈ 1.23 px the 95% threshold is √3.841 · σ = 1.96σ ≈ 2.40 px (H's 3.0 px is
+   √5.991 · σ, two directions). Both thresholds then rest on one stated noise assumption. No camera intrinsics (the
+   videos carry none). Matches on moving objects mostly fall out as outliers.
+2. **No trust check** (user): F is used for every frame. Fallbacks, not checks: if F cannot be fitted (too few
+   matches for OpenCV, no or non-finite F), if H failed in Step 2, or if Step 2 produced no cutoff for the video
+   (its separation or size fallback), the frame or video keeps exactly its Step 2 result.
+3. **Search range R = 32 grid px, fixed** (user, 2026-12-13; one 2×2 block, about 48 native px). Mage resizes
+   every VSI-Bench video to the same 320×416 grid, so R is the same share of the frame for every video; it does not
+   adapt to how far the camera moved, so larger parallax is missed (accepted: the plain version errs towards fewer
+   demotions). *Parallax matches* are still counted and their shifts logged (not used): matches that are F-inliers
+   and H-outliers (each fit's own mask); a shift is the signed distance along l = Fᵀx_frame between the foot of
+   H⁻¹x_frame on l and the foot of x_key on l (grid pixels). *Replaced:* R = 95th percentile of |shift| + 32 px per
+   frame. With a median of 12 parallax matches per frame it followed single wrong matches (median R 280 px; Journal
+   "Step 3 built").
+4. **Search along the line, per block** (an approximation). For each eligible block (Step 2's eligibility) that
+   Step 2 did not demote, with centre c: start s = the foot of H⁻¹c on l = Fᵀc, u = unit direction of l. For
+   t = −R … R in 1 px steps, sample the keyframe at H⁻¹q + (s − H⁻¹c) + t·u for every pixel q of the block, and
+   take D(t), the mean absolute grey difference, as in Step 2 (same greys, bilinear). The whole H-warped block is
+   translated by its centre's shift: this does not enforce each pixel's own epipolar displacement, and is wrong
+   across depth boundaries inside a block. Positions where the shifted block is not entirely inside the keyframe are
+   skipped. Skipped blocks (search not defined): the block that contains the frame's epipole, tested only when the
+   epipole is finite (an epipole at infinity is not turned into pixel coordinates); a zero or non-finite line
+   direction; H⁻¹c behind the camera (w at or below Step 2's min_w). Because H and F are fitted separately they
+   need not agree, so t = 0 (at s) can differ from Step 2's position H⁻¹c.
+5. **Demote.** step3_demoted = min over t of D(t) at or below the video's Step 2 cutoff (the value computed from
+   Step 2's original D distribution, not an Otsu recomputed on the minima; user). **final_demoted = step2_demoted OR
+   step3_demoted**, so Step 2's demotions are kept whatever the search does. Demotion works as in Step 2 (ranked
+   below every non-demoted block, original order kept), so the fixed-budget machinery is reused unchanged. The
+   flexible budget reads EpiPEN's `epipen/<tag>/` entries (same files, `demoted` = the OR) with `--flexible epipen`
+   (added 2026-12-13).
+
+**Preselected settings** (user, 2026-12-13; fixed in advance, not tuned): R = ±32 grid px, 1 px step,
+the F threshold above (2.40 px, derived from Step 2's), skipping only the block containing the epipole. They are
+choices; no search over them. All are in `hyperparameters.yaml` (`step3`).
+
+**What it can and cannot tell apart.** Still scenery at another depth than the plane H fits shifts along its
+epipolar line, so the search can find it. A low D does not prove the content is static or already seen: repetitive
+or plain texture can match by chance along the line, and a moving object whose motion happens to lie along the
+line can pass. Taking the minimum over many positions lowers every block's D a little, so some changed blocks will
+be demoted; how many is what the sanity check looks at (a uniqueness test is one of the planned add-ons).
+
+**No Phase A gate** (user, 2026-12-13; Decisions). The settings are preselected and not tuned, so nothing a
+development-set look could show would change what runs; correctness is covered by the synthetic test and the
+invariant checks on every build. Step 3 runs once per budget on the 219 held-out videos (Phase B; queue file
+`scripts/evaluation/epipen/epipen_debiased.txt`), fixed and flexible, compared with `readerfix` and with the
+homography-only runs. **End-of-project analysis** (with the Step 1b premise check), on the development videos and
+without answers: overlays of correspondences, warps and the best line matches; added demotions on repetitive texture;
+distribution of best shifts (how many sit at the ±32 edge) and search lengths; share of frames with few parallax
+matches (nearly pure rotation, the evidence for the first add-on); runtime. If it shows mostly chance matches, an
+add-on is a new, separately evaluated version, not a fix to this one.
+
+**Logged.** Per frame: F_grid, fit status, F-inlier and parallax-match counts, R, the 95th percentile of the
+parallax shifts (logged only), the epipole (homogeneous). Per
+block: s, best t, D at t = 0, min D, number of positions searched, step2_demoted, step3_demoted. Step 3 runtime per
+video. (GRIC is not computed in this version; it belongs to the add-on.) Cost: about 130 blocks × up to
+65 positions × 32×32 pixels per frame, vectorised; measured 22–30 s per video at tc32 (Journal "Fixed range built").
 
 ### Step 4. Full evaluation
 
@@ -561,6 +666,24 @@ Facts we have checked, so they don't have to be rediscovered.
 
 ## Open questions
 
+- **Step 3 add-ons, planned after the plain version** (user, 2026-12-13: build the plain version first, then add
+  trust checks). In order of simplicity:
+  1. *Parallax count:* if fewer than N of the frame's matches fit F but not H, no search (t = 0 only, i.e. the
+     Step 2 result). Uses the count the search range already computes; N set on the development split. Why: in a
+     pure-rotation frame F is undetermined; its lines still pass through H's prediction, so t = 0 still finds what
+     Step 2 finds, but the search runs in an arbitrary direction and can only add chance matches.
+  2. *GRIC* of F against H per frame (Torr; Background): no N, standard penalty constants, but needs a noise
+     estimate.
+  3. *Uniqueness* per block: the best shift must be clearly better than the others, as in stereo matching.
+  4. *Plain RANSAC instead of MAGSAC++* (user, 2026-12-13), using the course's RANSAC (`EpiPEN/panorama.py`, which
+     fits an affine transform; it would need a homography and an 8-point F fit; `utils.py` is in `EpiPEN/`).
+     As written it fits each candidate on 20% of all matches, not a minimal sample. Tested 2026-12-13 on synthetic
+     affine matches: exact with 5–10% wrong matches, fails with 30% (3 of 140 correct matches found: a 40-match
+     sample is all correct with probability 6×10⁻⁷). In our data the median frame has 74% of its SIFT matches
+     outside H's 3 px threshold (p25 62%, p90 89%; 98% of frames above 10%; 28,254 frames of 207 measure entries),
+     so the ablation needs minimal samples (4 matches for H, 7–8 for F) and enough iterations for that outlier rate.
+  Like Step 2's missing trust check, each is an ablation on top of the plain fit.
+
 - ~~**Dev/held-out split.**~~ Resolved 2026-12-12: first no split, then (same day) a 20%/80% split by video
   (`holdstill/splits/`; see Decisions).
 - **Which reported number to match.** What settings produced Mage-VL's 64.3 on VSI-Bench (codec or frames, tc,
@@ -571,7 +694,8 @@ Facts we have checked, so they don't have to be rediscovered.
   (The message of commit d938b32 states this the wrong way round; this entry is the correct statement.)
 - **Scoring.** VSI-Bench mixes multiple-choice and numeric answers. Use the benchmark's official metrics (accuracy for
   multiple choice, mean relative accuracy for numbers).
-- **Correspondences for Step 3.** Step 2 uses SIFT matches to the keyframe, which sidesteps the B-frame problem
+- **Correspondences for Step 3.** *Resolved 2026-12-13 (Decisions): SIFT matches, plus a search along each block's
+  epipolar line.* Step 2 uses SIFT matches to the keyframe, which sidesteps the B-frame problem
   (Decisions 2026-12-12). Step 3's text still finds the epipole from codec motion vectors the warp didn't explain;
   decide whether it uses the SIFT matches the homography rejected instead. If motion vectors stay: the files contain
   B-frames (frames 1 and 19 of `arkitscenes/41069025` are B), `ref=3`, so a vector's reference frame is unknown;
@@ -593,6 +717,62 @@ Facts we have checked, so they don't have to be rediscovered.
 - **2026-12-12** Every evaluation run must meet the [run logging requirements](#run-logging-requirements).
 - **2026-12-12** Run the Step 1b premise check (bit cost vs. homography explanation) before building Steps 2–3; its
   result decides whether Step 2 or Step 3 is the core contribution.
+- **2026-12-13** (user) The Step 1b premise check no longer comes before Step 3; it becomes analysis at the end
+  (sorting the selected in-between blocks into explained by the homography, by parallax, out of view, or
+  unexplained). Reason: the epipolar step is the project's idea (its title, and Step 2 was always ablation 1), and
+  the idea is what the course grades, so Step 3 is built whatever the check finds. Even as first written, the check
+  only decided whether Step 2 or Step 3 is the core, not whether to build Step 3. Replaces the 2026-12-12 entry
+  above.
+- **2026-12-13** (user) Step 3 finds each block's correspondence by searching along its epipolar line in the
+  keyframe, using the SIFT matches of Step 2 to fit the epipolar geometry (not codec motion vectors). The rest of
+  the Step 3 draft is a proposal awaiting review.
+- **2026-12-13** (user) No trust check in Step 3, as in Step 2: F is used for every frame (a numerically failed fit
+  keeps the Step 2 result). The point is whether the classical epipolar fit helps on its own; GRIC and similar
+  checks are a possible add-on later (Open questions).
+- **2026-12-13** (user) Step 3 keeps Step 2's frozen cutoff rule (Otsu on D, capped at 12 grey levels), now applied
+  to the minimum D over the line search, so the search is the only difference between the two ablations. Read as:
+  each video's cutoff is the value Step 2 computes from D at zero shift, not an Otsu recomputed on the minima
+  (which would move with the search).
+- **2026-12-13** (user) **No Phase A gate for Step 3.** Its settings are preselected and not tuned, so a
+  development-set sanity check could not change what runs; bugs are covered by the synthetic test and the
+  invariant checks on every build. The overlays and the rest of that check move to the end-of-project analysis,
+  next to the Step 1b premise check. Replaces "Phase A on the development split becomes a sanity check" below.
+- **2026-12-13** Greedy decoding is enforced: `eval_mage_vl.py` refuses `evaluation.do_sample` other than false.
+  `run.json` does not record it, so a changed value would mix sampled and greedy answers in a resumed run (Codex
+  review); enforcing keeps every existing run's `run.json` valid, where recording it would not.
+- **2026-12-13** (user) *Replaces the per-frame range in the next entries:* Step 3 searches a **fixed ±32 grid px**
+  along each line (one block; 65 positions at 1 px). The per-frame range (95th percentile of parallax shifts +
+  32 px) collapsed on the first build: about 12 parallax matches per frame make the percentile track single wrong
+  matches (median range 280 px, most of the line). Accepted cost: parallax beyond 32 px is missed. The parallax
+  shifts are still logged. Since every video is resized to the same grid, the range is the same share of the frame
+  for every video.
+- **2026-12-13** (user; *range superseded by the entry above*) Step 3's search range is set per frame from the parallax observed in that frame (95th
+  percentile of the shifts of matches that fit F but not H, plus a margin; see the next entries for the settings),
+  rather than one fixed range or the whole epipolar line. A whole-line search mostly adds chance matches
+  (false demotions of new content) and positions at impossible depths; cost is a minor reason. The range is part
+  of the measurement, not a trust check, though it shortens the search where parallax is small.
+- **2026-12-13** (user) Build the plain Step 3 first: F for every frame, and frames with too few parallax matches
+  search ±margin. Trust checks follow as add-ons (Open questions), starting with the parallax count. Reason: in a
+  pure-rotation frame the line search still contains Step 2's test (lines pass through H's prediction), so the
+  plain version degrades to Step 2 plus some chance matches rather than failing.
+- **2026-12-13** (user; *percentile and margin replaced by the fixed ±32 px range above*) Step 3's settings are preselected, not tuned: 95th percentile, 32 px margin (one block; also
+  the range when a frame has no parallax matches), no cap, 1 px step, skip only the block containing the frame's
+  epipole, F fitted with MAGSAC++ at threshold 3.0 native px (*superseded the same day by the next entry: 2.40 px*).
+  Phase A on the development split becomes a sanity
+  check (overlays, added demotions on repetitive texture, search lengths, runtime), with no answer-based tuning.
+- **2026-12-13** (user) Step 3's F threshold is derived, not copied: H's 3.0 px implies a noise σ ≈ 1.23 px
+  (3.0 / √5.991); F's line constraint at the same σ and 95% gives √3.841 · σ ≈ 2.40 px (Hartley & Zisserman). Step 2
+  keeps 3.0 (frozen, evaluated).
+- **2026-12-13** (user) One file, `hyperparameters.yaml` (first a Python file, switched to YAML the same day),
+  holds every hyperparameter, and the code reads from it.
+- **2026-12-13** (user) MAGSAC++ (OpenCV) fits both H and F; the course's plain RANSAC (`EpiPEN/panorama.py`) is a
+  later ablation if time allows.
+- **2026-12-13** (user) Step 3's code goes in the top-level `EpiPEN/` folder (full method = Step 2 + Step 3);
+  `homography/` stays as ablation 1 and the shared parts.
+- **2026-12-13** (Codex review, adopted) Step 3 keeps Step 2 explicitly: final_demoted = step2_demoted OR
+  step3_demoted (H and F are fitted separately, so the search's t = 0 can differ from Step 2's position). Search
+  from H⁻¹c (H maps keyframe → frame); F moved to the grid as A⁻ᵀ F A⁻¹. Fallbacks (no F, failed H, no Step 2
+  cutoff → Step 2 result) are definitions, not trust checks. GRIC is not computed in the first version.
 - **2026-12-12** Baselines: Mage-VL default (bit cost), DCVC-RT, optional motion-magnitude selector. The "motion term
   removed" baseline is dropped (no such term in the released code).
 - **2026-12-12** Don't compute codec residuals. "Looks the same" = warp the keyframe with the chained homography and
@@ -1225,7 +1405,117 @@ Facts we have checked, so they don't have to be rediscovered.
   the reader-fixed baseline entry, which the empty cache did not have.) Together with the 12-entry refactor check
   (ScanNet, ScanNet++, a portrait video, tc32 and tc8) and the flexible test (job 19547411), the current code
   reproduces the uploaded results wherever tested.
+- **Step 3 design started.** The premise check (Step 1b) is no longer a gate (Decisions, user). Decided with the
+  user: SIFT correspondences and a search along each block's epipolar line. Rewrote the Step 3 plan as a draft:
+  F by MAGSAC++, a GRIC test against H per frame, a search along l = Fᵀc that reduces to Step 2's D at zero shift,
+  a search range taken from the frame's observed parallax, and Step 2's demotion and cutoff reused. Replaced the
+  original text (epipole from codec motion vectors; score multiplied by a factor), which predates the SIFT
+  decision. Then (user) no trust check, as in Step 2: GRIC and a uniqueness test moved to Open questions as later add-ons.
+  Same cutoff as Step 2 (user). Search range per frame from the frame's observed parallax (user; option b over a
+  fixed range or the whole line). Then (user) the plain version first, frames with few parallax matches searching
+  ±margin; trust checks as planned add-ons, the parallax count first (Open questions).
+- **Step 3 design finished** (user decisions, then a Codex review). User: code in the top-level `EpiPEN/` folder;
+  settings preselected (95th percentile, 32 px margin, no cap, 1 px step, skip the block containing the epipole),
+  so Phase A is a sanity check, not tuning. Codex review, all adopted after checking the code: the draft searched
+  from H c, but Step 2's H maps keyframe → frame, so the prediction is H⁻¹c; F goes to the grid as A⁻ᵀ F A⁻¹ (not
+  like H); because separately fitted H and F need not agree, Step 2 is kept explicitly (final = Step 2 OR Step 3)
+  instead of relying on t = 0 reproducing it; fallbacks spelled out; H and F inlier thresholds share a number but
+  not a residual; the search is clipped to positions inside the keyframe and its lengths logged; the block search
+  is described as an approximation (one shift per block, wrong across depth edges) and the claim that moving
+  objects never match is withdrawn; epipole at infinity handled in homogeneous coordinates; GRIC logging dropped
+  from the first version. Step 3 section rewritten accordingly.
+- **Thresholds and `hyperparameters.py`.** Explained the MAGSAC++ inlier thresholds (never stated in this doc before:
+  H's 3.0 px was only in code). User chose the Hartley & Zisserman derivation: F at 2.40 px from H's implied noise
+  σ ≈ 1.23 px; Step 2 unchanged. New `hyperparameters.py` at the repo root lists every hyperparameter, and the
+  evaluation and method code now read from it (Code). Checked identical before/after: both cache tags
+  (`measure-9e914ac8d6`, `demote-08ad25174a`) and the full settings JSON, the parsed arguments of five
+  `eval_mage_vl.py` commands, `MIN_GROUP_FRAMES`, and a `compare_runs.py` output (byte-identical to the stored
+  `flexible_vs_readerfix_tc16_heldout.json`); `homography_check` passes on a stored entry; `--merge-only` on
+  homography tc16 and flexible tc8 completes with no settings refusal; the build tool and the flexible prototype
+  import and parse. Also found that `EpiPEN/` already exists (the user's `panorama.py`); doc corrected from `epipen/`.
+- **Settings file switched to YAML** (user). `hyperparameters.yaml` holds the values (floats written with a decimal
+  point: PyYAML reads `1e12` as a string, which would have changed the cache tag); `hyperparameters.py` is now a
+  loader that keeps the same names and refuses an F threshold that no longer follows from H's (tested: 3.0 for F
+  refused). Same checks as above, all identical (tags, settings JSON, parsed arguments, the stored tc16 comparison);
+  `homography_check` OK, `--merge-only` on homography tc32 complete. MAGSAC++ for both fits (user); RANSAC moved to
+  the Step 3 add-ons. README Setup now installs `pyyaml==6.0.4` and pins `scipy==1.17.1` (`panorama.py` imports from
+  `scipy.ndimage.filters`, removed in SciPy 2.0), and says `utils` is the homework's helper file, not a pip package.
+- **`EpiPEN/utils.py` added** (user). `panorama.py` and `utils.py` import with the pinned packages (only the expected
+  SciPy deprecation warning). Synthetic test of the course RANSAC: exact up to 10% wrong matches, fails at 30%
+  because it samples 20% of all matches per iteration (Open questions, add-on 4). Measured on Step 2's entries: the
+  median frame has 74% of its matches outside H's threshold, wrong matches and parallax together; that share is
+  also the pool Step 3's parallax matches come from (F-inliers among them), to be split in Phase A.
 
+- **Step 3 built** in `EpiPEN/` (Code). Tests: (1) synthetic two-view scene: F convention holds (true frame
+  points 0.03 px from their lines), true keyframe points lie on l = Fᵀc after the grid transform (median 0.02 px),
+  parallax shifts track inverse depth (correlation 0.991), and the line search recovers 48/48 planted per-block
+  shifts exactly with D = 0; (2) Step 2 with the new hooks is byte-identical to the cached entry of held-out
+  arkitscenes/41069043 (all npz arrays; JSON except timing); (3) a full EpiPEN build of development video
+  scannet/scene0030_02 at tc32 in a scratch cache passes `homography_check` and `epipen_check`.
+  **Finding: the search range degenerates.** In that build the median frame has 66 SIFT matches, 9 H-inliers, 20
+  F-inliers and 12 parallax matches, so the 95th percentile of the parallax shifts is about their maximum and one
+  wrong match near its line sets the range: R median 280 px, 90th percentile 529 px on a 416×320 grid, a median of
+  304 positions per block (the search is clipped to the keyframe, so in effect most of the line). Step 3 demoted
+  3,615 blocks on top of Step 2's 3,406 (baseline picks replaced: 286 → 540); 64% of its demotions come from shifts
+  beyond 32 px, and their D falls from a median 29.8 at t = 0 to 7.8 (cutoff 12). Runtime 101 s per video for
+  Step 3 against Step 2's 13 s. Whether these demotions are real parallax or chance matches over ~300 positions
+  needs overlays; the range rule is back with the user.
+- **Fixed range estimated** from that build's log (per-frame range; scannet/scene0030_02, tc32, Step 2 cutoff 12).
+  The code has since been set to a fixed ±32 grid px (`hyperparameters.yaml`); not yet built or confirmed by the
+  user. Step 3 demotions whose best shift was within ±8 / 16 / 32 / 64 / 128 px: 489 / 818 / 1,290 / 1,939 / 2,712
+  of 3,615. Under ±32, those 1,290 are demoted for certain (the minimum is the same). Blocks whose best shift was
+  farther may still pass inside ±32, so 1,290 is a lower bound. Best |shift| of Step 3 demotions: median 58 px, 90th
+  percentile 216 px. The minimum D of these demotions does not depend on the shift (median 8.9 / 7.7 / 7.5 / 7.5 for
+  |t| ≤ 8, 8–32, 32–128, > 128): a far match looks as good as a near one. That is what chance matches over many
+  positions would look like, but it does not prove it; the overlays decide. Per frame: 12 parallax matches
+  (median; 10th percentile 5.5, 90th 39); their 95th-percentile shift is a median 248 px (10th percentile 53).
+  Resolution: every VSI-Bench video is 640×480 or 480×640 and Mage resizes it to a 320×416 grid (150,000-pixel
+  budget), so a range in grid pixels is the same share of the frame for every video. It does not adapt to camera
+  baseline or depth.
+- **Fixed ±32 px range adopted** (user; Decisions). DESIGN's Step 3 text updated to match the code.
+- **Code review of Step 3 against the spec** (`EpiPEN/epipen_geometry.py`, `epipen_demotion.py`,
+  `epipen_settings.py`, `epipen_check.py`): no defects found. Checked: F is fitted as `findFundamentalMat(key,
+  frame)`, so x_frameᵀ F x_key = 0; F_grid = A⁻ᵀ F A⁻¹ holds for the affine `scale_matrix` (half-pixel offset
+  included); lines l = Fᵀc, foot of H⁻¹c and the line direction are correct; the skipped epipole is Fᵀ's null vector
+  (the frame point with no keyframe line); block centres and corners use the pixel-centre convention; search
+  candidates are Step 2's eligible blocks (all corners in front and in view) minus Step 2's demotions; t = 0 is
+  index K; final = Step 2 OR Step 3; padded frames are refused upstream; the loader still checks 2.40 against 3.0.
+  Gap, not a defect: the flexible budget's `token_drop` reads only `homography/<demote tag>/` entries, so a flexible
+  EpiPEN run needs it extended (Status, Next 6).
+- **Fixed range built** (login node, CPU, scratch cache with the existing `readerfix` baseline entries; tag
+  `epipen-7084678a4e`; tc32). Synthetic geometry test: all passed. Both builds pass `homography_check` and
+  `epipen_check`; tokens unchanged (4,160).
+
+  | Video | Step 2 demoted | Step 3 added | Baseline picks replaced (Step 2 → EpiPEN) | Step 3 time |
+  |---|---|---|---|---|
+  | scannet/scene0030_02 (development) | 3,406 | 2,039 (was 3,615 with the per-frame range) | 286 → 454 | 29.8 s (was 101 s) |
+  | arkitscenes/41069043 (held-out; build check only, no answers) | 2,045 | 2,301 | 128 → 291 | 22.2 s |
+
+  Of the searched blocks, 19% / 26% have min D ≤ 12 against 3% / 5% at t = 0. Best |shift| of Step 3's demotions:
+  median 16 px, spread fairly evenly over 0–32, with the 90th percentile at the edge (32). Their D at t = 0 is a
+  median 20–22 grey levels (min D 7–8). arkitscenes/41069043 has a median of only 5 parallax matches per frame, so F
+  is weakly determined there, yet it gets the most Step 3 demotions. That fits chance matches (or a poor F) as
+  well as real parallax; Phase A's overlays decide, and it is the case for the parallax-count add-on.
+  *(Later the same day, user: no Phase A gate; the overlays are end-of-project analysis. Decisions.)*
+- **Flexible EpiPEN wired in.** `eval_mage_vl.py --flexible epipen` (plain `--flexible` unchanged = Step 2);
+  `token_drop` takes the cache folder from the source tag's mode (`SOURCE_FOLDERS`) and reads an epipen entry's
+  `demoted` (Step 2 OR Step 3) as it reads a demote entry's. Run names `..._readerfix_epipen_flexible_tc<N>_...`.
+  Queue file `scripts/evaluation/epipen/epipen_debiased.txt`: fixed tc32 (16 shards), tc16 (12), tc8 (8), then
+  flexible tc32/16/8 (8 each).
+  Checks: (1) `--merge-only` on the existing homography tc32, flexible tc32/16/8 and readerfix tc16 runs: complete,
+  no settings refusal, scores unchanged (their `run.json` and names are untouched). (2) Local end-to-end test on
+  the H100, pinned to 4 CPUs like a Slurm shard, scratch cache holding only the readerfix baseline entries, first 6
+  held-out questions (4 ARKitScenes videos), tc32: `--homography epipen` built the 4 EpiPEN entries (both checks
+  passed) and answered, 0 errors; its entry for 41069043 is identical to the build tool's (all three npz files;
+  both JSONs except timing). `--flexible epipen` then dropped 185–463 tokens per video, exactly the EpiPEN-demoted
+  baseline picks (in-between only) of each entry; readerfix tokens − flexible tokens = the logged drop on all 6
+  questions; keyframe tokens unchanged; `timing_sec.homography_source` holds the EpiPEN build (32–38 s, Step 3
+  16–22 s on 4 CPUs). (3) `submit_eval.sh --dry-run` on a fixed and a flexible line: correct sbatch commands.
+  Codex independently checked the flexible path on a development video at tc8 (1,040 → 952 tokens: 60 by Step 2,
+  28 more by Step 3; alignment and whole merge units kept; Step 3 time recorded; homography-only CLI unchanged).
+- **Greedy decoding enforced** (Codex review): `do_sample` was read from the YAML but not recorded in `run.json`.
+  `eval_mage_vl.py` now refuses any value but false (Decisions). Tested: with `do_sample: true` in a temporary
+  YAML edit the parser refuses; YAML restored.
 
 ### 2026-12-11
 

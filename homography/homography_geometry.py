@@ -140,6 +140,9 @@ def measure_frame(r: dict, sift, key, frame_native, frame_grey, native_hw, layou
     r["n_matches"] = len(pairs)
     H, inl, status = fit_homography(key["pts"][pairs[:, 0]], pts[pairs[:, 1]])
     r["n_inliers"] = int(inl.sum())
+    # Kept in memory for EpiPEN's Step 3 (F from the same matches; parallax matches = F-inliers that are H-outliers).
+    # Not written by Step 2's output.
+    r["_match"] = {"pts_key": key["pts"][pairs[:, 0]], "pts_frame": pts[pairs[:, 1]], "h_inliers": inl}
     if status != "ok":
         r["status"] = status
         return

@@ -41,9 +41,11 @@ def main():
     if os.environ.get("ONLINE_CODEC_CACHE_DIR") != str(REPO / "cache" / "online_codec"):
         sys.exit(f"set ONLINE_CODEC_CACHE_DIR={REPO / 'cache' / 'online_codec'} (as eval_mage_vl.slurm does)")
 
-    args = argparse.Namespace(model="microsoft/Mage-VL", backend="codec", codec_engine="hevc",
-                              target_canvas=a.target_canvas, patch=16, max_pixels=150000, reader_fix=True,
-                              homography_settings=None, flexible_settings=None, max_new_tokens=16, num_frames=32)
+    E = ev.hp.EVALUATION
+    args = argparse.Namespace(model=E["model"], backend="codec", codec_engine=E["codec_engine"],
+                              target_canvas=a.target_canvas, patch=E["patch"], max_pixels=E["max_pixels_codec"],
+                              reader_fix=True, homography_settings=None, flexible_settings=None,
+                              max_new_tokens=E["max_new_tokens"], num_frames=E["num_frames"])
     args.model_revision = ev.resolve_model_revision(args.model)
 
     dev_ids = REPO / "holdstill" / "splits" / "dev_ids.txt"

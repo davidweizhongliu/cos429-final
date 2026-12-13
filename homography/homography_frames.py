@@ -9,9 +9,9 @@ import cv2
 import numpy as np
 
 from homography_geometry import grey
-from homography_settings import FIXED
+from homography_settings import FIXED, hp
 
-MIN_GROUP_FRAMES = 4  # the pipeline selects only in groups of at least this many frames
+MIN_GROUP_FRAMES = hp.STEP2_MIN_GROUP_FRAMES  # Mage selects blocks only in groups this long
 
 
 def grid_layout(frames, geom, patch: int) -> dict:

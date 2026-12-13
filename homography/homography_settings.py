@@ -6,6 +6,8 @@ settings (split)").
 
 import hashlib
 import json
+import sys
+from pathlib import Path
 
 VERSION = 1
 NPZ_FILE = "epipen_homography.npz"
@@ -15,32 +17,16 @@ MODES = ("measure", "demote")
 TRANSFORMS = ("D", "log1p")
 READER_FIX_ENV = "CVR_DISABLE_TARGET_ONLY"
 
-# Decided settings (DESIGN.md, Decisions 2026-12-12). Part of every build's settings and cache folder name, so a
-# change here can never reuse an entry built with other values.
-FIXED = {
-    "grey": "cv2.cvtColor COLOR_BGR2GRAY",
-    "sift": {"nfeatures": 0, "nOctaveLayers": 3, "contrastThreshold": 0.04, "edgeThreshold": 10, "sigma": 1.6},
-    "matcher": "cv2.BFMatcher NORM_L2, knnMatch k=2",
-    "ratio": 0.8,
-    "homography": {"method": "USAC_MAGSAC", "ransacReprojThreshold": 3.0, "maxIters": 2000, "confidence": 0.995},
-    "min_matches": 4,
-    # Numerical guards only (not a trust check): inversion counts as failed above this condition number, and an
-    # inverse mapping is undefined where w (normalised to median 1 over the inliers) is below min_w.
-    "max_condition": 1e12,
-    "min_w": 1e-6,
-    "warp": "cv2.warpPerspective INTER_LINEAR BORDER_REPLICATE, float32 grey, keyframe -> frame",
-    "block_patches": 2,
-    "otsu": "skimage.filters.threshold_otsu nbins=256; low class = values <= threshold; "
-            "separation = between-class variance / total variance",
-    "align_max_grey": 10.0,  # our native frame vs Mage's frame; above this the frame numbering is wrong
-}
+# The values live in <repo>/hyperparameters.py (the project's single list of settings); they are re-exported here
+# under the names the rest of homography/ uses. FIXED is hashed into every build's settings and cache folder name, so
+# a change there can never reuse an entry built with other values. FROZEN_DEMOTE: the Phase B cutoff settings, frozen
+# from Phase A on the 55 development videos (DESIGN.md, Decisions "Step 2 frozen settings (split)");
+# eval_mage_vl.py --homography demote uses exactly these.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hyperparameters as hp  # noqa: E402
 
-# Phase B (evaluation) settings: frozen once Phase A on the development split (holdstill/splits/dev_videos.txt) is
-# done (DESIGN.md, Decisions). eval_mage_vl.py --homography demote uses exactly these and refuses to run while this
-# is None. The values frozen earlier from the 14 `full`-only videos (D, 0.5, 500, 12.0) were withdrawn on 2026-12-12
-# when the user switched to the 20%/80% split. Re-frozen 2026-12-12 from Phase A on the 55 development videos (job
-# 19536285, label-free; DESIGN.md, Decisions "Step 2 frozen settings (split)"): same values.
-FROZEN_DEMOTE = {"mode": "demote", "transform": "D", "min_separation": 0.5, "min_blocks": 500, "ceiling": 12.0}
+FIXED = hp.STEP2_FIXED
+FROZEN_DEMOTE = hp.STEP2_FROZEN_DEMOTE
 
 # Per-frame status, in the order stored in the .npz (`status` indexes this tuple).
 STATUS = ("ok", "keyframe", "bad_frame", "no_keyframe", "few_matches", "no_homography", "nonfinite", "singular",

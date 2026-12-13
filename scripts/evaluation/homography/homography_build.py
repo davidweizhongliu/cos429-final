@@ -36,9 +36,11 @@ os.environ.setdefault("ONLINE_CODEC_CACHE_DIR", str(REPO / "cache" / "online_cod
 # cv-preinfer lives next to this interpreter (the conda env's bin/), on PATH only when the env is activated.
 os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
 sys.path.insert(0, str(REPO / "scripts" / "evaluation"))
+sys.path.insert(0, str(REPO))  # hyperparameters.py
 
 import codec_logging  # noqa: E402
 import vsibench  # noqa: E402
+import hyperparameters as hp  # noqa: E402
 
 PROMPT = "Describe the video."  # the prompt does not affect the codec build or the visual-token count
 
@@ -51,24 +53,32 @@ def full_only_videos() -> list[tuple[str, str]]:
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--mode", choices=("none", "measure", "demote"), required=True)
+    p.add_argument("--mode", choices=("none", "measure", "demote", "epipen"), required=True,
+                   help="epipen: EpiPEN (Step 2 + Step 3) with the frozen settings of hyperparameters.yaml")
+    p.add_argument("--log-dir", type=Path, default=REPO / "results" / "homography_builds",
+                   help="where the per-build jsonl goes (use a scratch folder for tests)")
     p.add_argument("--videos", nargs="+", default=[], help="`full-only`, or dataset/scene names")
     p.add_argument("--videos-file", type=Path, help="one dataset/scene per line")
     p.add_argument("--num-shards", type=int, default=1)
     p.add_argument("--shard", type=int)
     p.add_argument("--check", action="store_true", help="check each homography entry against its baseline")
     p.add_argument("--inspect", type=int, default=0, help="draw pictures with this many frame panels per entry")
-    p.add_argument("--tc", type=int, nargs="+", default=[32], help="target canvas values (Mage's tc)")
+    p.add_argument("--tc", type=int, nargs="+", default=[hp.EVALUATION["target_canvases"][0]], help="target canvas values (Mage's tc)")
     p.add_argument("--transform", choices=("D", "log1p"))
     p.add_argument("--min-separation", type=float)
     p.add_argument("--min-blocks", type=int)
     p.add_argument("--ceiling", type=float, help="grey levels; default none")
-    p.add_argument("--model", default="microsoft/Mage-VL")
-    p.add_argument("--max-pixels", type=int, default=150000)
-    p.add_argument("--patch", type=int, default=16)
+    p.add_argument("--model", default=hp.EVALUATION["model"])
+    p.add_argument("--max-pixels", type=int, default=hp.EVALUATION["max_pixels_codec"])
+    p.add_argument("--patch", type=int, default=hp.EVALUATION["patch"])
     args = p.parse_args()
     args.homography = None
-    if args.mode != "none":
+    if args.mode == "epipen":
+        if any(v is not None for v in (args.transform, args.min_separation, args.min_blocks, args.ceiling)):
+            p.error("--mode epipen uses the frozen settings (hyperparameters.yaml); no cutoff options")
+        ep = codec_logging.epipen_module()
+        args.homography = ep.normalize_settings(ep.FROZEN_EPIPEN)
+    elif args.mode != "none":
         args.homography = {"mode": args.mode, "transform": args.transform, "min_separation": args.min_separation,
                            "min_blocks": args.min_blocks, "ceiling": args.ceiling}
         args.homography = codec_logging.homography_module().normalize_settings(args.homography)
@@ -111,9 +121,9 @@ def main():
     messages = [{"role": "user", "content": [{"type": "video"}, {"type": "text", "text": PROMPT}]}]
     text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
-    name = args.mode if args.homography is None else codec_logging.homography_module().settings_tag(args.homography)
+    name = args.mode if args.homography is None else codec_logging.method_module(args.homography).settings_tag(args.homography)
     shard = f".shard{args.shard}of{args.num_shards}" if args.num_shards > 1 else ""  # one file per shard: no
-    out = REPO / "results" / "homography_builds" / f"{name}{shard}.jsonl"           # concurrent appends
+    out = args.log_dir / f"{name}{shard}.jsonl"                                      # concurrent appends
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"{len(args.video_list)} video(s) x tc {args.tc}, mode {args.mode}, shard {args.shard}/{args.num_shards}"
           f" -> {out}", flush=True)
@@ -144,8 +154,18 @@ def main():
                     hd = codec_logging.homography_module()
                     h = json.loads((entry / hd.JSON_FILE).read_text())
                     rec["homography"] = {k: h[k] for k in ("decision", "counts", "timing_sec", "align_diff_max")}
+                    if args.mode == "epipen":
+                        ep = codec_logging.epipen_module()
+                        e = json.loads((entry / ep.EPI_JSON_FILE).read_text())
+                        rec["epipolar"] = {k: e[k] for k in ("counts", "search_R_px", "positions_per_block",
+                                                             "timing_sec")}
                     if args.check:
                         problems = homography_check.check(entry)
+                        if args.mode == "epipen":
+                            codec_logging._on_path(codec_logging.EPIPEN_TOOLS_DIR)
+                            import epipen_check
+
+                            problems += epipen_check.check(entry)
                         rec["check"] = "ok" if not problems else problems
                         if problems:
                             n_err += 1
@@ -162,6 +182,10 @@ def main():
                 c = rec["homography"]["counts"]
                 brief.update({k: c[k] for k in ("eligible_blocks", "demoted_blocks", "removed_from_baseline")})
                 brief["status"] = {k: v for k, v in c["status"].items() if v}
+            if "epipolar" in rec:
+                ce = rec["epipolar"]["counts"]
+                brief.update(step3_demoted=ce["step3_demoted"], search_R_px=rec["epipolar"]["search_R_px"],
+                             epipolar_sec=rec["epipolar"]["timing_sec"].get("epipolar_sec"))
             print(json.dumps(brief), flush=True)
     if n_err:
         sys.exit(f"{n_err} build(s) failed; see {out}")

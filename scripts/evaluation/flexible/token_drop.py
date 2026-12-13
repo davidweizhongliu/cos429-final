@@ -19,12 +19,13 @@ at call time:
   codec_positions_for_processor  Mage's block-order positions, filtered the same way; the prompt's timestamp runs and
                                  <|image_pad|> counts are then written from them by Mage's own code
 
-Which blocks are dropped: the baseline's (reader-fixed) picks that the frozen Step 2 rule demotes. The demotion comes
-from the homography entry of the same video (same entry name under <reader_fix cache>/homography/<tag>/): a demote
-entry's stored `demoted`, or, for a measure entry, the frozen rule (`homography_demotion.FROZEN_DEMOTE`) recomputed
-from its stored D. Keyframe tokens (each group's first frame in the canvases' meta.json) are never dropped. Before
-use, every in-between token on the canvases must be a baseline pick in that entry (`baseline_selected`), else the
-call fails.
+Which blocks are dropped: the baseline's (reader-fixed) picks that the method demotes. The demotion comes from the
+method's entry of the same video (same entry name under <reader_fix cache>/<folder>/<tag>/, the folder chosen by the
+tag's mode, SOURCE_FOLDERS): a demote entry's stored `demoted` (Step 2), an epipen entry's stored `demoted` (Step 2 OR
+Step 3; the same file and format), or, for a measure entry, the frozen rule (`homography_demotion.FROZEN_DEMOTE`)
+recomputed from its stored D. Keyframe tokens (each group's first frame in the canvases' meta.json) are never
+dropped. Before use, every in-between token on the canvases must be a baseline pick in that entry
+(`baseline_selected`), else the call fails.
 """
 
 import sys
@@ -37,6 +38,16 @@ sys.path.insert(0, str(HERE.parents[2] / "homography"))  # the method: <repo>/ho
 import homography_demotion as hd  # noqa: E402
 
 MERGE = 2
+# Cache subfolder (under <reader_fix cache>/) of each source mode; a tag is "<mode>-<hash>". Step 2's builds live in
+# homography/ (homography_settings.CACHE_DIR), EpiPEN's in epipen/ (EpiPEN/epipen_settings.CACHE_DIR).
+SOURCE_FOLDERS = {"measure": "homography", "demote": "homography", "epipen": "epipen"}
+
+
+def source_folder(source_tag: str) -> str:
+    mode = source_tag.split("-", 1)[0]
+    if mode not in SOURCE_FOLDERS:
+        raise ValueError(f"token_drop: unknown source tag {source_tag!r} (mode {mode!r})")
+    return SOURCE_FOLDERS[mode]
 
 
 def raster_to_block(a: np.ndarray, gh: int, gw: int) -> np.ndarray:
@@ -93,7 +104,7 @@ def demotion_by_frame(entry: Path, source_tag: str, expected: dict | None = None
     info = json.loads((entry / hd.JSON_FILE).read_text())
     check_source(entry, info, z, source_tag, expected)
     mode = info["settings"]["mode"]
-    if mode == "demote":
+    if mode in ("demote", "epipen"):  # epipen: `demoted` is Step 2 OR Step 3 (EpiPEN/epipen_demotion.py)
         demoted = z["demoted"]
         decision = info["decision"]
     else:  # measure: apply the frozen rule to the stored D, exactly as the demote build does
@@ -117,7 +128,8 @@ class TokenDrop:
 
         pkg = type(processor).__module__.rsplit(".", 1)[0]
         self.mod = importlib.import_module(f"{pkg}.codec_video_processing_mage_vl")
-        self.source_tag = source_tag  # homography cache subfolder, e.g. measure-9e914ac8d6
+        self.source_tag = source_tag  # cache subfolder of the source entries, e.g. demote-08ad25174a, epipen-...
+        self.source_folder = source_folder(source_tag)  # homography/ or epipen/
         self.expected_settings = expected_settings  # if given, every source entry must have recorded exactly these
         if expected_settings is not None and hd.settings_tag(expected_settings) != source_tag:
             raise ValueError(f"token_drop: settings tag {hd.settings_tag(expected_settings)} is not {source_tag}")
@@ -215,9 +227,9 @@ class TokenDrop:
         if self.force_keep_all:
             c["decision"] = {"forced": "keep_all"}
             return keep
-        entry = c["out_dir"].parent / "homography" / self.source_tag / c["out_dir"].name
+        entry = c["out_dir"].parent / self.source_folder / self.source_tag / c["out_dir"].name
         if not (entry / hd.NPZ_FILE).exists():
-            raise FileNotFoundError(f"token_drop: no homography entry {entry}")
+            raise FileNotFoundError(f"token_drop: no {self.source_folder} entry {entry}")
         by_frame, decision = demotion_by_frame(entry, self.source_tag, self.expected_settings)
         c["decision"] = decision
         c["source_entry"] = entry

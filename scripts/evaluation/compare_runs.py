@@ -18,7 +18,11 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # hyperparameters.py
 import vsibench  # noqa: E402
+import hyperparameters as hp  # noqa: E402
+
+ST = hp.STATISTICS
 
 
 def load(run: Path) -> dict:
@@ -44,7 +48,7 @@ def bootstrap(a: list[dict], b: list[dict], n: int, seed: int) -> dict:
                 qb.append(rb)
         diffs.append(vsibench.aggregate(qb)["overall"] - vsibench.aggregate(qa)["overall"])
     d = vsibench.aggregate(b)["overall"] - vsibench.aggregate(a)["overall"]
-    lo, hi = np.percentile(diffs, [2.5, 97.5])
+    lo, hi = np.percentile(diffs, list(ST["interval"]))
     return {"diff": round(d, 2), "ci95": [round(float(lo), 2), round(float(hi), 2)], "n_videos": len(videos),
             "n_questions": len(a)}
 
@@ -54,8 +58,8 @@ def main():
     p.add_argument("run_a", type=Path)
     p.add_argument("run_b", type=Path)
     p.add_argument("--ids-file", help="only these question ids (default: all ids both runs answered)")
-    p.add_argument("--resamples", type=int, default=1000)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--resamples", type=int, default=ST["bootstrap_resamples"])
+    p.add_argument("--seed", type=int, default=ST["bootstrap_seed"])
     p.add_argument("--json", type=Path, help="also write the result here")
     args = p.parse_args()
 

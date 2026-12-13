@@ -43,7 +43,7 @@ def demoted_scores(original: list, cand: list, masks: dict, mode: str):
     n_dem = 0
     for p in cand:
         dem = masks[p]
-        if mode == "demote" and dem.any():
+        if mode != "measure" and dem.any():  # demote, and EpiPEN's "epipen"
             used[p][dem] -= offset
             n_dem += int(dem.sum())
     return used, top, offset, n_dem

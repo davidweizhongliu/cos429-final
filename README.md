@@ -13,6 +13,9 @@ This README records each setup and experiment step as we take it, so the work ca
 |---|---|
 | `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
 | `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
+| `hyperparameters.yaml` | Every hyperparameter (evaluation, Step 2, planned Step 3, statistics), each marked chosen / preset / mirror / planned. The code reads it through `hyperparameters.py`; change values only in the YAML. |
+| `homography/` | Step 2 (homography demotion, ablation 1), one module per step. |
+| `EpiPEN/` | Step 3 (epipolar line search) and the full method, to be built; holds `panorama.py` and `utils.py`, COS 429 homework code (affine RANSAC) kept for a later RANSAC ablation. |
 | `scripts/tests/` | Slurm checks. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
 | `scripts/evaluation/` | VSI-Bench evaluation, shared by every run: `eval_mage_vl.py` (runner), `vsibench.py` (questions, official prompts and scoring), `eval_mage_vl.slurm` (job), logging and submission scripts. One subfolder per family of runs for what only those runs use (queue files, checks): `baselines/` now; `homography/`, `epipen/` etc. as they come. |
 | `scripts/evaluation/baselines/` | Baseline queue files; `reader_fix.py` + `count_copies.py`: the "frame reading corrected" baseline (`--reader-fix`) and the check for frames Mage's reader copies. |
@@ -62,7 +65,16 @@ pip install "av==18.1.1"
 # scikit-image (the homography method's Otsu cutoff) and matplotlib (its inspection plots); numpy pinned again so
 # pip cannot upgrade it
 pip install "scikit-image==0.26.0" "matplotlib==3.11.2" "numpy==1.26.4"
+
+# PyYAML reads hyperparameters.yaml (every script imports it); SciPy is pinned below 2.0 because EpiPEN/panorama.py
+# imports from scipy.ndimage.filters, which SciPy 2.0 removes
+pip install "pyyaml==6.0.4" "scipy==1.17.1" "numpy==1.26.4"
 ```
+
+`EpiPEN/panorama.py` imports `utils` (`pad`, `unpad`, `get_output_space`, `warp_image`): that is the COS 429
+homework's helper file `EpiPEN/utils.py`, included in the repo, not a pip package (the PyPI package named `utils` is
+unrelated; do not install it). Only the later RANSAC ablation uses them; nothing in the current pipeline imports
+`panorama.py`.
 
 Check:
 
@@ -73,6 +85,8 @@ ffmpeg -hide_banner -decoders | grep -E ' (h264|hevc) '   # both should be liste
 which ffprobe cv-preinfer                                  # both inside the env
 python -c "import numpy, skimage, cv2; print(numpy.__version__, skimage.__version__, cv2.__version__)"
 # expect 1.26.4, 0.26.0 and 4.11.0 (OpenCV comes with Mage's requirements; SIFT and MAGSAC++ are in it)
+python -c "import yaml, scipy, hyperparameters; print(yaml.__version__, scipy.__version__)"   # from the repo root
+# expect 6.0.4 and 1.17.1
 ```
 
 ### 3. Mage-VL weights

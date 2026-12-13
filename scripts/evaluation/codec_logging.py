@@ -63,6 +63,8 @@ HOMOGRAPHY_FLAG = "--epipen-homography"  # launcher option (not cv-preinfer's): 
 
 HOMOGRAPHY_METHOD_DIR = Path(__file__).resolve().parents[2] / "homography"  # the method (repo-root homography/)
 HOMOGRAPHY_TOOLS_DIR = Path(__file__).resolve().parent / "homography"  # its evaluation tools (check, build, inspect)
+EPIPEN_METHOD_DIR = Path(__file__).resolve().parents[2] / "EpiPEN"  # Step 2 + Step 3 (repo-root EpiPEN/)
+EPIPEN_TOOLS_DIR = Path(__file__).resolve().parent / "epipen"  # its evaluation tools (check)
 
 
 def _on_path(folder: Path):
@@ -79,6 +81,22 @@ def homography_module():
     return homography_demotion
 
 
+def epipen_module():
+    """<repo>/EpiPEN/epipen_demotion.py (Step 2 + Step 3). EpiPEN/ goes at the END of sys.path: it also holds the
+    course's panorama.py and utils.py, and a generic name like `utils` must never shadow another module."""
+    _on_path(HOMOGRAPHY_METHOD_DIR)
+    if str(EPIPEN_METHOD_DIR) not in sys.path:
+        sys.path.append(str(EPIPEN_METHOD_DIR))
+    import epipen_demotion
+
+    return epipen_demotion
+
+
+def method_module(settings: dict | None):
+    """The demotion module for these settings: EpiPEN for mode "epipen", else Step 2 (measure, demote)."""
+    return epipen_module() if (settings or {}).get("mode") == "epipen" else homography_module()
+
+
 def homography_tools():
     """Puts scripts/evaluation/homography/ (homography_check, homography_inspect) and the method on sys.path."""
     homography_module()
@@ -87,14 +105,16 @@ def homography_tools():
 
 # ============================================================== evaluator side
 
-def is_logged(entry: Path, homography: bool = False) -> bool:
+def is_logged(entry: Path, homography=None) -> bool:
     """Both logging files exist (and the demotion's two, for a homography build). They are written inside Mage's
     temporary build folder, so they are published together with the cache entry; an entry without them was built
     before logging (or outside this code) and is rebuilt."""
     files = [SCORES_FILE, BUILD_FILE]
-    if homography:
-        hd = homography_module()
+    if homography:  # settings dict (or True: a Step 2 build)
+        hd = method_module(homography if isinstance(homography, dict) else None)
         files += [hd.NPZ_FILE, hd.JSON_FILE]
+        if isinstance(homography, dict) and homography.get("mode") == "epipen":
+            files += [hd.EPI_NPZ_FILE, hd.EPI_JSON_FILE]
     return all((entry / f).exists() for f in files)
 
 
@@ -122,7 +142,7 @@ def reroute(cmd, reader_fix: bool = False, homography: dict | None = None):
         rest = cmd[1:]
         if reader_fix and READER_FIX_FLAG not in rest:
             rest.append(READER_FIX_FLAG)
-        extra = [HOMOGRAPHY_FLAG, homography_module().settings_json(homography)] if homography else []
+        extra = [HOMOGRAPHY_FLAG, method_module(homography).settings_json(homography)] if homography else []
         return [sys.executable, THIS, "hevc", *extra, *rest]
     raise RuntimeError(f"codec_logging: unexpected codec command, refusing to run it unlogged: {cmd[:3]}")
 
@@ -151,7 +171,7 @@ class CodecLog:
         if homography:
             if not self.reader_fix:
                 raise ValueError("codec_logging: the homography demotion needs the reader fix")
-            hd = homography_module()
+            hd = method_module(homography)
             self.homography = hd.normalize_settings(homography)
             self.cache_subdir = Path(READER_FIX_CACHE) / hd.CACHE_DIR / hd.settings_tag(self.homography)
         self.mod.subprocess = _SubprocessProxy(self.reader_fix, self.homography)
@@ -166,7 +186,7 @@ class CodecLog:
             # Mage's cache key ignores our flags: keep fixed (and demoted) builds apart from the released ones.
             cfg.cache_root = Path(cfg.cache_root) / self.cache_subdir
         out_dir = self.mod._cache_dir_for(video_url, cfg)
-        h = self.homography is not None
+        h = self.homography
         if (out_dir / "meta.json").exists() and not is_logged(out_dir, h):
             self._remove_unlogged_entry(out_dir, cfg)
         built = not (out_dir / "meta.json").exists()
@@ -184,6 +204,11 @@ class CodecLog:
             import homography_check
 
             problems = homography_check.check(out_dir)
+            if self.homography["mode"] == "epipen":
+                _on_path(EPIPEN_TOOLS_DIR)
+                import epipen_check
+
+                problems += epipen_check.check(out_dir)
             if problems:
                 raise RuntimeError(f"codec cache entry {out_dir} fails the check against its reader-fixed baseline: "
                                    + "; ".join(problems))
@@ -199,7 +224,7 @@ class CodecLog:
         lock_fd = os.open(str(cfg.cache_root / f".{out_dir.name}.lock"), os.O_CREAT | os.O_RDWR, 0o644)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            if (out_dir / "meta.json").exists() and not is_logged(out_dir, self.homography is not None):
+            if (out_dir / "meta.json").exists() and not is_logged(out_dir, self.homography):
                 print(f"codec_logging: rebuilding {out_dir.name} (cached without the logging files)", flush=True)
                 shutil.rmtree(out_dir)
         finally:
@@ -300,7 +325,7 @@ def _run_hevc(argv, homography: dict | None = None):
         os.environ[READER_FIX_ENV] = "1"
     demotion = None
     if homography is not None:
-        hd = homography_module()
+        hd = method_module(homography)
         homography = hd.normalize_settings(homography)
         # Installed first, so the score dump below wraps the demotion and records Mage's original scores.
         demotion = hd.install(P, homography, video=_arg(argv, "--video"), patch=int(_arg(argv, "--patch")))

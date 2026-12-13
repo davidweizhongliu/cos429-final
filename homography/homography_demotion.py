@@ -101,6 +101,7 @@ class Demotion:
         self.timing["otsu_sec"] = time.perf_counter() - t0
 
         selection.empty_selection(rows, layout["blocks_hw"])
+        self.mage_grey, self.layout, self.native_hw = mage_grey, layout, native_hw  # for EpiPEN's Step 3
         self.rows = rows
         self.row_of = {(r["group"], r["frame_id"]): r for r in rows}
         self.grid = layout["blocks_hw"]
@@ -163,13 +164,14 @@ class Demotion:
 _STATE = None
 
 
-def install(P, settings: dict, video: str, patch: int) -> Demotion:
+def install(P, settings: dict, video: str, patch: int, state_cls=Demotion, normalize=normalize_settings) -> Demotion:
     """Wrap Mage's pipeline module P (codec_selector.core.pipeline). Call before codec_logging wraps the selector,
-    so the score dump wraps this and records Mage's original scores."""
+    so the score dump wraps this and records Mage's original scores. EpiPEN passes its own state class (Step 2, then
+    Step 3) and settings normalizer."""
     global _STATE
     if os.environ.get(READER_FIX_ENV) != "1":
         raise RuntimeError("homography: needs a reader-fixed build (copied frames would corrupt the geometry)")
-    state = Demotion(normalize_settings(settings), video, patch)
+    state = state_cls(normalize(settings), video, patch)
 
     prepare = P.prepare_frames
 
