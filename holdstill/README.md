@@ -47,6 +47,10 @@ moved. Development videos only (`splits/dev_videos.txt`); Mage itself is not cha
 | `check_redundancy.py` | runs the method on Mage's real selections and writes tokens, review sheets, timings |
 | `test_redundancy.py` | synthetic tests (final method and Step 2 alone) |
 | `plot_geometry.py`, `plotstyle.py`, `make_split.py` | figures, plot style, the dev / held-out split |
+| `entries.py` | the token-drop entry format, settings and tag (`holdstill-<hash>`) for Mage-VL's flexible-budget eval |
+| `export_entries.py` | writes one entry per video and tc (`results/holdstill_entries/holdstill/<tag>/`), each checked offline with the partner's `token_drop.py` |
+| `eval_holdstill.py` | runs the partner's `eval_mage_vl.py` (unchanged) with HoldStill's entries as the flexible source |
+| `slurm/eval_holdstill.slurm`, `slurm/eval_holdstill_della.slurm` | GPU jobs for that, on ionic / on Della |
 
 Run from the repo root with the mage env:
 
@@ -54,5 +58,12 @@ Run from the repo root with the mage env:
     python holdstill/homography.py --videos-file holdstill/splits/dev_videos.txt --workers 24
     python holdstill/test_redundancy.py
     python holdstill/check_redundancy.py --workers 24 --tag final --compare step3=false
+
+Mage-VL eval with HoldStill's drops (entries first; the eval needs `--reader-fix`):
+
+    python holdstill/export_entries.py --workers 24 [--split heldout]
+    sbatch --array=0-7 holdstill/slurm/eval_holdstill.slurm --num-shards 8 --questions debiased \
+        --ids-file holdstill/splits/dev_ids.txt --reader-fix --target-canvas 32
+    python holdstill/eval_holdstill.py <same arguments> --merge-only     # progress, then merge
 
 Experiments that were tried and not kept are in `../archive/` (see its README).
