@@ -3,6 +3,8 @@
 Camera-motion-aware token reuse for codec-based video LMs (COS 429 final project).
 The method, plan, current status and journal are in [DESIGN.md](DESIGN.md); the original pitch is in
 [project_description.md](project_description.md).
+Two implementations live here: version 1 (EpiPEN, partner) and version 2 (HoldStill, `holdstill/`); [VERSIONS.md](VERSIONS.md)
+says which folder belongs to which.
 
 This README records each setup and experiment step as we take it, so the work can be reproduced.
 [Setup](#setup) is the current working process; the [Log](#log) below it says what went wrong along the way and why.
