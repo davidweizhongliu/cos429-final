@@ -4,11 +4,10 @@ Fitting and trust are separate on purpose: results/homography/ caches depend onl
 geometry they were fitted from); TrustConfig is applied when results are loaded, so changing a trust threshold never
 requires refitting.
 
-All values were chosen on the 55 dev videos only (holdstill/splits/dev_videos.txt), never on held-out ones. The
-redundancy thresholds are the "B5-0" preset (log.md, 2026-12-13); alternatives that were tried and not kept are in
-archive/ (archive/README.md).
+All values were chosen on the 55 dev videos only (evaluation/splits/dev_videos.txt), never on held-out ones. This is
+the evaluated setting "sweep A": a 2x2 block is dropped when at least 3 of its 4 patches are redundant.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 
 def _plain(d: dict) -> dict:
@@ -84,6 +83,9 @@ class RedundancyConfig:
     # Step 3: where the homography motion check fails, re-check those steps against the frame's codec-fitted F
     # (holdstill/fundamental.py), fitted lazily; False = Step 2 alone (the ablation)
     step3: bool = True
+    # the dropped unit is Mage's 2x2 block (one token): dropped if at least this share of its picked patches is
+    # redundant (0.75: 3 of 4; the block's other patch is dropped with it)
+    min_block_redundant_share: float = 0.75
 
     def to_dict(self) -> dict:
         return _plain(asdict(self))
@@ -117,3 +119,8 @@ HOMOGRAPHY_FIT = FitConfig()
 HOMOGRAPHY_TRUST = TrustConfig()
 REDUNDANCY = RedundancyConfig()
 FUNDAMENTAL = FundamentalConfig()
+
+
+def redundancy(step2_only: bool = False) -> RedundancyConfig:
+    """The evaluated settings: sweep A (Step 2 + Step 3), or its ablation without Step 3."""
+    return replace(REDUNDANCY, step3=False) if step2_only else REDUNDANCY

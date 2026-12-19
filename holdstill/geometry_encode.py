@@ -12,7 +12,7 @@ For each video, written to results/geometry/<dataset>/<scene>/ (separate from re
 - geometry.mp4         the re-encode (FFMPEG_ARGS below)
 - motion_vectors.npz   same layout as results/per_video/.../motion_vectors.npz (built with video_records'
                        own _decode_motion_vectors and _pack_motion_vectors; see that file's docstring)
-- validation.npz       per-frame arrays behind the checks (for the plots in plot_geometry.py)
+- validation.npz       per-frame arrays behind the checks
 - geometry_info.json   command, versions, sizes, timing and the checks below
 
 Checks (all must pass, else the build is not published and the script exits non-zero):
@@ -31,11 +31,10 @@ Checks (all must pass, else the build is not published and the script exits non-
                  may tie when it is a near-duplicate of original frame i (PSNR between the two originals >= PSNR of
                  the encode), listed in `near_duplicate_ties`.
 
-Run from the repo root with the mage env (`source holdstill/slurm/env.sh`):
+Run from the repo root with the mage env (`source evaluation/slurm/ionic/env.sh`):
 
     python holdstill/geometry_encode.py --videos arkitscenes/41069025 scannet/scene0030_02
-    python holdstill/geometry_encode.py --videos-file holdstill/splits/dev_videos.txt --workers 8
-    python holdstill/geometry_encode.py --questions debiased --workers 16          # all 274 debiased videos
+    python holdstill/geometry_encode.py --videos-file evaluation/splits/heldout_videos.txt --workers 16
 """
 
 import argparse
@@ -53,7 +52,7 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "scripts" / "evaluation"))
+sys.path.insert(0, str(REPO / "evaluation"))
 
 import video_records  # noqa: E402  (the existing extractor; reused, not rewritten)
 import vsibench  # noqa: E402
@@ -406,7 +405,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--videos", nargs="+", help="<dataset>/<scene> ...")
-    g.add_argument("--videos-file", help="file with one <dataset>/<scene> per line (e.g. holdstill/splits/...)")
+    g.add_argument("--videos-file", help="file with one <dataset>/<scene> per line (e.g. evaluation/splits/...)")
     g.add_argument("--questions", help="VSI-Bench config or question file; all its videos")
     p.add_argument("--ids-file", help="with --questions: keep only these question ids")
     p.add_argument("--out-root", type=Path, default=GEOM_ROOT)

@@ -1,5 +1,0 @@
-arkitscenes/41069025
-arkitscenes/41142280
-scannet/scene0030_02
-scannet/scene0050_01
-scannetpp/1ada7a0617

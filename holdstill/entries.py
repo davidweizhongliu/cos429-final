@@ -1,6 +1,6 @@
 """HoldStill's drop decisions as Mage-VL token-drop entries: the format, the settings and the tag.
 
-The partner's flexible-budget path (scripts/evaluation/flexible/token_drop.py, not changed) drops, before the vision
+The flexible-budget path (evaluation/token_drop.py, shared with EpiPEN) drops, before the vision
 encoder, the baseline (reader-fixed) picks that a method marks `demoted`. It reads them from one entry per video:
 
     <codec cache root>/reader_fix/<folder>/<tag>/<plain build's entry name>/
@@ -53,9 +53,8 @@ def tag(redundancy: config.RedundancyConfig = config.REDUNDANCY) -> str:
 
 
 def register(token_drop) -> None:
-    """Teach an imported scripts/evaluation/flexible/token_drop module (in this process; the file is not changed)
-    about HoldStill entries: their folder, and that their stored `demoted` is the decision (token_drop's own
-    demotion_by_frame recomputes the partner's Step 2 rule for any mode but demote/epipen)."""
+    """Teach an imported evaluation/token_drop module (in this process) about HoldStill entries: their folder, and
+    that `demoted` may only mark baseline picks."""
     if getattr(token_drop, "_holdstill_registered", False):
         return
     token_drop.SOURCE_FOLDERS[MODE] = FOLDER

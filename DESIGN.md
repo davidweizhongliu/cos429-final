@@ -7,6 +7,24 @@ This is the main working document. Read it first when picking the project back u
 Update **Status** at the end of every work session and add a dated **Journal** entry.
 Setup commands live in [README.md](README.md); the original pitch is in [project_description.md](project_description.md).
 
+> **Paths changed on 2026-12-19.** The repo was reorganized into one folder per method plus the shared `evaluation/`. The
+> text below, including [Code](#code), keeps the paths it was written with:
+>
+> | Written here | Now |
+> |---|---|
+> | `homography/` | `EpiPEN/homography/` |
+> | `hyperparameters.yaml` (Steps 2 and 3) | `EpiPEN/hyperparameters.yaml` |
+> | `hyperparameters.yaml` (evaluation, statistics, Mage's inherited settings) | `evaluation/eval_settings.yaml` |
+> | `scripts/evaluation/*.py`, `scripts/evaluation/baselines/`, `flexible/token_drop.py` | `evaluation/`, `evaluation/baselines/`, `evaluation/token_drop.py` |
+> | `scripts/evaluation/*.sh`, `*.slurm`, `scripts/tests/` | `evaluation/slurm/della/` |
+> | `scripts/evaluation/{homography,epipen}/*.py` | `EpiPEN/tools/` |
+> | `scripts/evaluation/{homography,epipen,flexible}/*.txt` | `EpiPEN/runs/` |
+> | `holdstill/splits/` | `evaluation/splits/` (Status, "Next", item 8; old runs still resume and merge) |
+>
+> Removed, because the final evaluation does not use them: the `measure` mode, `homography_inspect.py`, `phase_a.slurm`,
+> `prototype_token_drop.py`, `EpiPEN/panorama.py` and `utils.py`. They are in the git history (commit `d44a1e3`). Results
+> of all methods re-run on one cluster are in [RESULTS.md](RESULTS.md).
+
 ## Status
 
 *Last updated 2026-12-13.*

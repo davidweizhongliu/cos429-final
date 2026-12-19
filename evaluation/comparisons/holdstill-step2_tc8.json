@@ -1,0 +1,95 @@
+{
+ "run_a": "mage_vl_codec_hevc_readerfix_tc8_debiased_heldout_ids",
+ "run_b": "mage_vl_codec_hevc_readerfix_holdstill-step2_tc8_debiased_heldout_ids",
+ "n_questions": 1928,
+ "scores": {
+  "overall": {
+   "a": 47.44,
+   "b": 47.5,
+   "b_minus_a": 0.06
+  },
+  "object_counting": {
+   "a": 42.81,
+   "b": 43.0,
+   "b_minus_a": 0.2
+  },
+  "object_abs_distance": {
+   "a": 33.5,
+   "b": 33.61,
+   "b_minus_a": 0.11
+  },
+  "object_size_estimation": {
+   "a": 51.44,
+   "b": 51.48,
+   "b_minus_a": 0.03
+  },
+  "room_size_estimation": {
+   "a": 56.98,
+   "b": 57.67,
+   "b_minus_a": 0.69
+  },
+  "object_rel_distance": {
+   "a": 48.3,
+   "b": 47.17,
+   "b_minus_a": -1.13
+  },
+  "object_rel_direction": {
+   "a": 46.71,
+   "b": 45.91,
+   "b_minus_a": -0.79
+  },
+  "route_planning": {
+   "a": 23.91,
+   "b": 26.09,
+   "b_minus_a": 2.17
+  },
+  "obj_appearance_order": {
+   "a": 75.88,
+   "b": 75.1,
+   "b_minus_a": -0.78
+  }
+ },
+ "mean_visual_tokens": {
+  "a": 1064.5,
+  "b": 1060.9
+ },
+ "questions_changed": 81,
+ "bootstrap_overall": {
+  "diff": 0.06,
+  "ci95": [
+   -0.39,
+   0.59
+  ],
+  "n_videos": 219,
+  "n_questions": 1928
+ },
+ "by_source": {
+  "arkitscenes": {
+   "diff": 0.46,
+   "ci95": [
+    -0.06,
+    1.31
+   ],
+   "n_videos": 111,
+   "n_questions": 530
+  },
+  "scannet": {
+   "diff": -0.67,
+   "ci95": [
+    -1.41,
+    -0.0
+   ],
+   "n_videos": 69,
+   "n_questions": 772
+  },
+  "scannetpp": {
+   "diff": 0.95,
+   "ci95": [
+    -0.21,
+    2.62
+   ],
+   "n_videos": 39,
+   "n_questions": 626
+  }
+ }
+}

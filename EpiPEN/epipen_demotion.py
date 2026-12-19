@@ -1,12 +1,12 @@
 #!/usr/bin/env python
 """EpiPEN: Step 2 (homography demotion) + Step 3 (epipolar line search) inside Mage's hevc build. This file ties
-the steps together; Step 2 is <repo>/homography/ unchanged, Step 3 is in the modules next to this one.
+the steps together; Step 2 is homography/ unchanged, Step 3 is in the modules next to this one.
 
 Specification: DESIGN.md, Plan "Step 3" and the Decisions of 2026-12-13. Reader-fixed builds only.
 
   step  module                    what it does
   -     epipen_settings.py        mode "epipen", frozen settings (hyperparameters.yaml), cache tag
-  1-4   <repo>/homography/        Step 2: groups, SIFT matches and H per frame, D, the video's cutoff, Step 2's
+  1-4   homography/               Step 2: groups, SIFT matches and H per frame, D, the video's cutoff, Step 2's
                                   demotion mask
   5     epipen_geometry.py        Step 3 per frame: F from the same matches (MAGSAC++), search along each remaining
                                   eligible block's epipolar line over a fixed range (step3.search_range_px)
@@ -27,8 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "homography"))  # Step 2: <repo>/homography/
+sys.path.insert(0, str(Path(__file__).resolve().parent / "homography"))  # Step 2
 
 import homography_cutoff as cutoff  # noqa: E402
 import homography_demotion as hd  # noqa: E402

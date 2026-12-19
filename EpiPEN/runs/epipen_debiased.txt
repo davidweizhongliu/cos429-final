@@ -1,0 +1,19 @@
+# Phase B of full EpiPEN (Step 2 + Step 3; DESIGN.md, Plan "Step 3" and Decisions 2026-12-13): settings preselected
+# (EpiPEN/hyperparameters.yaml, step3: fixed +-32 grid px line search, F at 2.40 px, Step 2's frozen cutoff), no tuning and
+# no development-set gate (the sanity analysis is end-of-project). Held-out videos only
+# (evaluation/splits/heldout_ids.txt: 219 videos, 1,928 questions), corrected reader, tc32/16/8.
+#   1-3: fixed budget (--homography epipen): builds the EpiPEN entries (Step 2 + Step 3 demotion inside Mage's build,
+#        checked by homography_check.py and epipen_check.py) and answers.
+#   4-6: flexible budget (--flexible epipen): the reader-fixed baseline's picks minus the EpiPEN-demoted ones, dropped
+#        before the vision encoder; reads the entries built by 1-3 (same tc), so it must run after them.
+# Compare each with the same tc in evaluation/baselines/baselines_reader_fix_debiased.txt and with the homography-only runs
+# (homography_debiased.txt, flexible_debiased.txt) on the held-out questions (compare_runs.py), against logged tokens.
+# Build cost measured on 4 CPUs (local test, 2026-12-13): 32-40 s per video at tc32 (Step 3 16-22 s), so tc32 gets
+# 16 shards (~14 videos each), tc16 12. Shards are idempotent: a timed-out shard is resubmitted by the queue.
+# One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+--no-records-job --shards 16 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography epipen --target-canvas 32
+--no-records-job --shards 12 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography epipen --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography epipen --target-canvas 8
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible epipen --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible epipen --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --flexible epipen --target-canvas 8

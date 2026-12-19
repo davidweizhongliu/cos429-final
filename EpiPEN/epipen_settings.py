@@ -1,6 +1,6 @@
 """EpiPEN (Step 2 + Step 3), settings: the mode, the frozen settings and the cache tag.
 
-DESIGN.md, Plan "Step 3" and its Decisions (2026-12-13). Values come from <repo>/hyperparameters.yaml: Step 2's frozen
+DESIGN.md, Plan "Step 3" and its Decisions (2026-12-13). Values come from hyperparameters.yaml: Step 2's frozen
 cutoff settings (step2.frozen_demote) and Step 3's (step3). The settings dict is Step 2's demote settings with
 mode "epipen" and a "step3" entry, so Step 2's code runs unchanged on it and the cache tag covers both steps.
 """
@@ -8,10 +8,10 @@ mode "epipen" and a "step3" entry, so Step 2's code runs unchanged on it and the
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "homography"))  # Step 2: <repo>/homography/
+sys.path.insert(0, str(Path(__file__).resolve().parent / "homography"))  # Step 2
 import homography_settings as hs  # noqa: E402
 
-hp = hs.hp  # <repo>/hyperparameters.py
+hp = hs.hp  # hyperparameters.py
 VERSION = 1  # Step 3's code version (Step 2's is hs.VERSION); part of the settings, so of the cache tag
 MODE = "epipen"
 CACHE_DIR = "epipen"  # under <codec cache root>/reader_fix/, next to Step 2's "homography"

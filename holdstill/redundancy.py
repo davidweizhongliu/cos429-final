@@ -1,5 +1,5 @@
-"""Step 2 redundancy test: which patches Mage-VL picked show content the model has already seen, and moved only
-because the camera moved.
+"""HoldStill's decision (Step 2, with Step 3 in the motion check): which patches Mage-VL picked show content the model
+has already seen, and moved only because the camera moved.
 
 Mage keeps each group's keyframe whole and, from the group's other sampled frames, the top-scoring 2x2 blocks of
 16 px patches (scored by H.264 bit cost). Its grid: the frame is resized (no crop) to a multiple of 32 px under
@@ -18,7 +18,7 @@ Seen map ("what the model has seen", carried forward in time):
 A picked patch in a non-keyframe frame is redundant only if ONE source passes all checks; every check uses that
 source (sources are tried newest first, up to max_candidates):
   (c)+(d) seen: that source covers (almost) all of the patch. A patch covered only by several sources together is
-      not redundant ("mixed_sources"), so no check ever mixes provenance.
+      not redundant, so no check ever mixes provenance.
   (b) looks the same, against that source's pixels at the best small shift (<= the motion tolerance), after removing
       the frame-level exposure offset between the two frames: mean |dY|, the worst of 3x3 cells of |dY| (a small
       local change), mean |dCr| and |dCb| (a colour change of equal brightness) and the leftover mean dY (a local
@@ -29,17 +29,16 @@ source (sources are tried newest first, up to max_candidates):
       quantile over steps can hide a small or brief motion). Steps without vectors are unknown, not zero error.
       Step 3 (cfg.step3, fundamental.py): a step that fails against the homography is re-checked against the frame's
       codec-fitted F, so static content off the homography's plane (parallax) is not mistaken for motion.
-Checks run cheapest first and stop at the first failure. The unit dropped is Mage's 2x2 block: dropped only if all its
-picked patches are redundant.
+Checks run cheapest first and stop at the first failure. The unit dropped is Mage's 2x2 block: dropped if at least
+min_block_redundant_share of its picked patches are redundant (sweep A: 3 of 4).
 
-This module only decides; Mage is not changed (no integration yet). Thresholds: config.RedundancyConfig.
+This module only decides; export_entries.py writes the decisions for the evaluation. Thresholds:
+config.RedundancyConfig.
 Mage's selections come from the baseline runs' dumps in results/mage_groups/<run>/<dataset>/<scene>.{json,npz}.
 """
 import json
 import sys
-import time
 import warnings
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,34 +54,10 @@ import homography as hg  # noqa: E402
 
 MAGE_GROUPS = REPO / "results" / "mage_groups"
 RUNS = {tc: f"mage_vl_codec_hevc_readerfix_tc{tc}_debiased" for tc in (32, 16, 8)}
-REASONS = ("not_seen", "mixed_sources", "looks_different", "local_change", "color_change", "brightness_change", "detail_lost",
-           "motion_unknown", "moved_independently")
 MAGE_PATCH = 16  # px on Mage's resized frame (eval_mage_vl.py passes patch=16, as Mage's inference_base.py does)
 MAGE_MAX_PIXELS = 150000  # codec_selector default
 MOTION_SAMPLES = 4  # per side: 4 x 4 points per patch read the 8x8 residual grid (about one per cell)
 COVER_SAMPLES = 6  # per side: 6 x 6 points per patch measure its coverage by a source (back-projected)
-
-
-# ------------------------------------------------------------------------------------------------- profiling
-class Profile:
-    """Seconds spent per stage (propagate, coverage, warp, photometric, motion, fundamental), exclusive: time in a nested stage
-    counts for that stage only."""
-
-    def __init__(self):
-        self.sec = {}
-        self._stack = []  # [name, start, seconds spent in nested stages]
-
-    @contextmanager
-    def __call__(self, name):
-        self._stack.append([name, time.perf_counter(), 0.0])
-        try:
-            yield
-        finally:
-            _, t, inner = self._stack.pop()
-            dt = time.perf_counter() - t
-            self.sec[name] = self.sec.get(name, 0.0) + dt - inner
-            if self._stack:
-                self._stack[-1][2] += dt
 
 
 # --------------------------------------------------------------------------------------------- Mage's selections
@@ -156,20 +131,11 @@ class MageGrid:
         self.x_edges = np.round(np.arange(wb + 1) * width / wb).astype(int)
         self.y_edges = np.round(np.arange(hb + 1) * height / hb).astype(int)
         self.patch_px = width / wb  # one patch width in original pixels (the unit of distances)
-        self.area = np.outer(np.diff(self.y_edges), np.diff(self.x_edges)).astype(np.float32)
         self._rows = np.repeat(np.arange(hb), np.diff(self.y_edges))
         self._cols = np.repeat(np.arange(wb), np.diff(self.x_edges))
 
     def rect(self, r: int, c: int):
         return self.x_edges[c], self.x_edges[c + 1], self.y_edges[r], self.y_edges[r + 1]
-
-    def to_pixels(self, grid_mask: np.ndarray) -> np.ndarray:
-        return grid_mask[self._rows[:, None], self._cols[None, :]]
-
-    def patch_means(self, img: np.ndarray) -> np.ndarray:
-        """(hb, wb) mean of a (H, W) image over each patch."""
-        s = np.add.reduceat(np.add.reduceat(img.astype(np.float32), self.y_edges[:-1], 0), self.x_edges[:-1], 1)
-        return s / self.area
 
     def covered(self, grid_mask: np.ndarray, q: np.ndarray) -> np.ndarray:
         """For points q (..., 2) in a frame's pixel coordinates: inside the frame, at least 1 px from the edge of the
@@ -206,10 +172,8 @@ class MotionResiduals:
     With fundamentals (Step 3): fund_map(t), the same with the significant homography outliers measured against the
     frame's F (fitted on demand), where t has a valid F."""
 
-    def __init__(self, mv: dict, rec: dict, fundamentals: "fm.LazyFundamentals | None" = None,
-                 prof: "Profile | None" = None):
+    def __init__(self, mv: dict, rec: dict, fundamentals: "fm.LazyFundamentals | None" = None):
         self.fundamentals = fundamentals
-        self.prof = prof or Profile()
         self.mv, self.rec = mv, rec
         self.W, self.H = int(rec["width"]), int(rec["height"])
         self.gw, self.gh = -(-self.W // 8), -(-self.H // 8)
@@ -235,16 +199,14 @@ class MotionResiduals:
     def fund_map(self, t: int) -> np.ndarray:
         """Step 3: frame t's residual map against its F (fitted now if needed); Step 2's map without a valid F."""
         if t not in self._fmaps:
-            with self.prof("fundamental_fit"):
-                F, ok = self.fundamentals.get(t)
+            F, ok = self.fundamentals.get(t)
             m = self.map(t)
             if ok:
-                with self.prof("fundamental"):
-                    cur, ref, _, _ = hg.get_correspondences(self.mv, t, self.W, self.H)
-                    ix, iy = self._cells(cur)
-                    pred = hg.apply_homography(self.rec["H"][t], ref)
-                    m = np.full((self.gh, self.gw), np.nan, np.float32)
-                    m[iy, ix] = fm.fundamental_residuals(ref, cur, pred, F)
+                cur, ref, _, _ = hg.get_correspondences(self.mv, t, self.W, self.H)
+                ix, iy = self._cells(cur)
+                pred = hg.apply_homography(self.rec["H"][t], ref)
+                m = np.full((self.gh, self.gw), np.nan, np.float32)
+                m[iy, ix] = fm.fundamental_residuals(ref, cur, pred, F)
             self._fmaps[t] = m
         return self._fmaps[t]
 
@@ -266,54 +228,36 @@ class MotionResiduals:
 class Source:
     frame: int
     grid: np.ndarray  # (hb, wb) bool: the patches of this frame the model saw
-    is_keyframe: bool
     M: np.ndarray = field(default_factory=lambda: np.eye(3))  # this frame -> the seen map's current frame
 
 
 class SeenMap:
-    def __init__(self, rec: dict, grid: MageGrid, cfg: config.RedundancyConfig = config.REDUNDANCY,
-                 prof: Profile | None = None):
+    def __init__(self, rec: dict, grid: MageGrid, cfg: config.RedundancyConfig = config.REDUNDANCY):
         self.rec, self.grid, self.cfg = rec, grid, cfg
-        self.prof = prof or Profile()
         self.sources, self.frame = [], None
 
-    def advance(self, f: int) -> dict | None:
-        """Map every source to frame f; returns the step's outcome (None if there was nothing to carry)."""
-        cfg = self.cfg
-        with self.prof("propagate"):
-            n_before = len(self.sources)
-            if cfg.max_source_age > 0:
-                self.sources = [s for s in self.sources if f - s.frame <= cfg.max_source_age]
-            n_aged = n_before - len(self.sources)
-            if self.frame is None or n_before == 0 or f == self.frame:
-                self.frame = f
-                return None
-            if not self.sources:
-                self.frame = f
-                return {"from": None, "to": f, "ok": False, "reason": "aged_out", "via": None, "n_untrusted": 0,
-                        "n_sources_before": n_before, "n_aged_out": n_aged, "n_sources_after": 0}
-            step = hg.chain_homographies(self.rec, self.frame, f, require_trusted=False)
-            M, via = (step.M, "codec") if step.ok else (None, None)
-            kept = []
-            if M is not None:
-                for s in self.sources:
-                    T = M @ s.M
-                    T = T / T[2, 2]
-                    if hg.check_transform(T, self.grid.W, self.grid.H) is None:
-                        s.M = T
-                        kept.append(s)
-            info = {"from": self.frame, "to": f, "ok": M is not None, "reason": step.reason, "via": via,
-                    "n_untrusted": step.n_untrusted, "n_sources_before": n_before, "n_aged_out": n_aged,
-                    "n_sources_after": len(kept)}
-            self.sources = kept
-            self.frame = f
-        return info
+    def advance(self, f: int):
+        """Map every source to frame f, forgetting the ones that are too old or can no longer be mapped."""
+        prev, self.frame = self.frame, f
+        self.sources = [s for s in self.sources if f - s.frame <= self.cfg.max_source_age]
+        if not self.sources or f == prev:
+            return
+        step = hg.chain_homographies(self.rec, prev, f, require_trusted=False)
+        kept = []
+        if step.ok:
+            for s in self.sources:
+                T = step.M @ s.M
+                T = T / T[2, 2]
+                if hg.check_transform(T, self.grid.W, self.grid.H) is None:
+                    s.M = T
+                    kept.append(s)
+        self.sources = kept
 
-    def add(self, f: int, grid_mask: np.ndarray, is_keyframe: bool):
+    def add(self, f: int, grid_mask: np.ndarray):
         if self.frame != f:
             raise ValueError("advance the seen map to this frame first")
         if grid_mask.any():
-            self.sources.append(Source(f, grid_mask.copy(), is_keyframe))
+            self.sources.append(Source(f, grid_mask.copy()))
         self.sources = self.sources[-self.cfg.max_sources:]
 
 
@@ -339,11 +283,11 @@ def _grad(y: np.ndarray, m: np.ndarray) -> float:
     return float((gx.mean() if gx.size else 0.0) + (gy.mean() if gy.size else 0.0))
 
 
-def _photometric(cur: np.ndarray, img: np.ndarray, mask: np.ndarray, origin, offset: float, rect, S: int,
-                 cfg: config.RedundancyConfig) -> dict | None:
-    """Best match (lowest mean |dY|) of the patch against ONE source's warped pixels within +-S px, and the other
-    photometric numbers at that same shift. img, mask: the source warped onto a window of frame f whose top-left
-    corner is origin (x, y) (the patch +- S px, clipped to the frame). None if no shift keeps the source's coverage."""
+def _looks_the_same(cur: np.ndarray, img: np.ndarray, mask: np.ndarray, origin, offset: float, rect, S: int,
+                    cfg: config.RedundancyConfig) -> bool:
+    """Check (b): the patch against ONE source's warped pixels at the best shift (lowest mean |dY|) within +-S px,
+    every photometric number at that same shift. img, mask: the source warped onto a window of frame f whose top-left
+    corner is origin (x, y) (the patch +- S px, clipped to the frame). False if no shift keeps the source's coverage."""
     x0, x1, y0, y1 = rect
     ox, oy = origin  # compare the patch with the source at rect + shift
     hw, ww = mask.shape
@@ -362,61 +306,42 @@ def _photometric(cur: np.ndarray, img: np.ndarray, mask: np.ndarray, origin, off
             mae = float(np.abs(dY)[m].mean())
             d2 = dy * dy + dx * dx
             if best is None or mae < best[0] - 1e-6 or (abs(mae - best[0]) <= 1e-6 and d2 < best[4]):
-                best = (mae, dY, m, b, d2, (dy, dx))
+                best = (mae, dY, m, b, d2)
     if best is None:
-        return None
-    mae, dY, m, b, _, shift = best
+        return False
+    mae, dY, m, b, _ = best
     ady = np.abs(dY)
     cells = [ady[np.ix_(ys, xs)][m[np.ix_(ys, xs)]] for ys in np.array_split(np.arange(dY.shape[0]), 3)
              for xs in np.array_split(np.arange(dY.shape[1]), 3)]
     cell = max((float(c.mean()) for c in cells if c.size), default=np.inf)
     chroma = float(max(np.abs(a[..., 1] - b[..., 1])[m].mean(), np.abs(a[..., 2] - b[..., 2])[m].mean()))
     g_cur, g_src = _grad(a[..., 0], m), _grad(b[..., 0], m)
-    return {"mae": mae, "cell_mae": cell, "chroma_mae": chroma, "mean_resid": float(dY[m].mean()), "shift": shift,
-            "detail_cur": g_cur, "detail_ratio": g_src / max(g_cur, 1e-6)}
+    detail_kept = not g_cur >= cfg.min_detail_level or g_src / max(g_cur, 1e-6) >= cfg.min_detail_ratio
+    return (mae <= cfg.max_photometric_mae and cell <= cfg.max_cell_mae and chroma <= cfg.max_chroma_mae
+            and abs(float(dY[m].mean())) <= cfg.max_local_mean_difference
+            and detail_kept)  # the seen pixels are not blurrier than the patch now (e.g. motion blur then)
 
 
-def _photo_fail(p: dict | None, cfg) -> list:
-    if p is None:
-        return ["not_seen"]
-    out = []
-    if not p["mae"] <= cfg.max_photometric_mae:
-        out.append("looks_different")
-    if not p["cell_mae"] <= cfg.max_cell_mae:
-        out.append("local_change")
-    if not p["chroma_mae"] <= cfg.max_chroma_mae:
-        out.append("color_change")
-    if not abs(p["mean_resid"]) <= cfg.max_local_mean_difference:
-        out.append("brightness_change")
-    if p["detail_cur"] >= cfg.min_detail_level and not p["detail_ratio"] >= cfg.min_detail_ratio:
-        out.append("detail_lost")  # the seen pixels are blurrier than the patch now (e.g. motion blur then)
-    return out
-
-
-def _motion(f: int, items: list, rows, cols, grid: MageGrid, rec, motion: MotionResiduals, cfg) -> dict:
-    """Motion history for (patch index, source frame) pairs, vectorised over pairs per step.
+def _moved_with_camera(f: int, items: list, rows, cols, grid: MageGrid, rec, motion: MotionResiduals, cfg) -> dict:
+    """Check (a) for (patch index, source frame) pairs: {pair: passed}, vectorised over pairs per step.
 
     Step 3 (motion.fundamentals): every pair is first checked against Step 2's homography alone. A pair that then
-    fails as moved_independently, with enough known steps, is re-checked at its bad steps with those frames' F
+    fails on bad steps, with enough known steps, is re-checked at its bad steps with those frames' F
     residuals (F fitted now), until more than max_bad_steps of them stay bad. The F residual is never above Step 2's
-    and the vectors are the same, so this equals checking every step against F; the logged step scores and bad-step
-    counts can differ (pairs that pass keep Step 2's scores; settled pairs keep unre-checked steps)."""
-    out = {}
+    and the vectors are the same, so this equals checking every step against F."""
     if not items:
-        return out
+        return {}
     idx = np.array([i for i, _ in items])
     src = np.array([s for _, s in items])
     lo = int(src.min())
     inv = _step_inverses(rec, f, lo)
     pts = grid.sample_points(rows[idx], cols[idx])  # (n, S, 2) in frame f
-    thr_px = cfg.max_motion_residual * grid.patch_px
     n = len(idx)
     q_step = 1.0 - cfg.max_moving_share
     ts = [t for t in range(lo + 1, f + 1) if (src < t).any()]
     T = len(ts)
     app = np.zeros((T, n), bool)
     known = np.zeros((T, n), bool)
-    share = np.zeros((T, n), np.float32)
     score = np.zeros((T, n), np.float32)
     qs = [None] * T
 
@@ -429,7 +354,6 @@ def _motion(f: int, items: list, rows, cols, grid: MageGrid, rec, motion: Motion
             warnings.simplefilter("ignore", RuntimeWarning)
             sc = np.nanquantile(np.where(fin, vals, np.nan), q_step, axis=1) / grid.patch_px
         known[r, sel] = kn
-        share[r, sel] = np.where(kn, np.where(fin, vals > thr_px, False).sum(1) / np.maximum(fin.sum(1), 1), 0)
         score[r, sel] = np.where(kn, sc, 0)
 
     for r, t in enumerate(ts):
@@ -459,251 +383,109 @@ def _motion(f: int, items: list, rows, cols, grid: MageGrid, rec, motion: Motion
             step(r, sel, fund=True)
             still += sel & known[r] & (score[r] > cfg.max_motion_residual)
             alive &= still <= cfg.max_bad_steps
-    b = bad()
-    n_bad = b.sum(0)
-    max_share = np.where(known, share, 0).max(0) if T else np.zeros(n, np.float32)
-    top = np.zeros((n, 3), np.float32)  # each pair's 3 highest step scores (patch widths), for offline sweeps
-    if T:
-        sc = -np.sort(-np.where(known, score, 0), 0)[:3].T
-        top[:, :sc.shape[1]] = sc
-    for k, key in enumerate(items):
-        fails = (["motion_unknown"] if known_frac[k] < cfg.min_known_steps else []) + \
-            (["moved_independently"] if n_bad[k] > cfg.max_bad_steps else [])
-        out[key] = {"known_frac": float(known_frac[k]), "max_moving_share": float(max_share[k]),
-                    "n_bad_steps": int(n_bad[k]), "step_scores": top[k], "fails": fails}
-    return out
+    ok = (known_frac >= cfg.min_known_steps) & (bad().sum(0) <= cfg.max_bad_steps)
+    return {key: bool(ok[k]) for k, key in enumerate(items)}
 
 
 def assess_frame(f: int, frames: dict, selected: np.ndarray, seen_map: SeenMap, motion: MotionResiduals,
-                 cfg: config.RedundancyConfig = config.REDUNDANCY, crops: bool = False,
-                 seen_pixels: bool = False) -> dict:
-    """Per picked patch of frame f: the source used, the metrics, the failed conditions and the decision.
+                 cfg: config.RedundancyConfig = config.REDUNDANCY) -> np.ndarray:
+    """(hb, wb) bool: the picked patches of frame f that are dropped.
 
-    frames: {frame id: (H, W, 3) uint8 YCrCb} of the original video. Reported metrics belong to the source that
-    made the patch redundant, otherwise to its first (newest) candidate; the failed condition is that candidate's first.
-    crops: also return every dropped block's pixels and the source pixels it matched (for reviewing drops by eye)."""
-    grid, rec, prof = seen_map.grid, seen_map.rec, seen_map.prof
+    frames: {frame id: (H, W, 3) uint8 YCrCb} of the original video."""
+    grid, rec = seen_map.grid, seen_map.rec
     W, Hh = grid.W, grid.H
     cur = frames[f]
     rows, cols = np.nonzero(selected)
     n = len(rows)
-    kernel = np.ones((3, 3), np.uint8)
     sources = list(reversed(seen_map.sources))  # newest first
 
-    # coverage of each picked patch by each source alone and by all together: back-project 6 x 6 points per patch
-    # into every source frame (cheap; pixel masks are warped only for the sources actually compared)
-    with prof("coverage"):
-        pts = grid.sample_points(rows, cols, COVER_SAMPLES).reshape(-1, 2)
-        fpts = grid.frame_points()
-        cov = np.zeros((len(sources), n), np.float32)
-        hit_any = np.zeros(len(pts), bool)
-        frame_any = np.zeros(len(fpts), bool)
-        Minvs = [np.linalg.inv(s.M) for s in sources]
+    # (c)+(d) coverage of each picked patch by each source: back-project 6 x 6 points per patch into the source frame
+    pts = grid.sample_points(rows, cols, COVER_SAMPLES).reshape(-1, 2)
+    cov = np.zeros((len(sources), n), np.float32)
+    Minvs = [np.linalg.inv(s.M) for s in sources]
+    if n:
         for k, s in enumerate(sources):
-            Minv = Minvs[k]
-            if n:
-                hit = grid.covered(s.grid, hg.apply_homography(Minv, pts))
-                cov[k] = hit.reshape(n, -1).mean(1)
-                hit_any |= hit
-            frame_any |= grid.covered(s.grid, hg.apply_homography(Minv, fpts))
-        union_cov = hit_any.reshape(n, -1).mean(1) if n else np.zeros(0, np.float32)
-        seen_share = float(frame_any.mean())
-    images, offsets, masks = {}, {}, {}
+            cov[k] = grid.covered(s.grid, hg.apply_homography(Minvs[k], pts)).reshape(n, -1).mean(1)
 
-    def source_mask(k):
-        if k not in masks:
-            with prof("pictures"):
-                s = sources[k]
-                wm = cv2.warpPerspective(grid.to_pixels(s.grid).astype(np.uint8), s.M, (W, Hh),
-                                         flags=cv2.INTER_NEAREST, borderValue=0)
-                masks[k] = cv2.erode(wm, kernel) > 0  # stay off the interpolated border
-        return masks[k]
-
+    fpts = grid.frame_points()
     fxy = fpts.astype(np.int64)
     S = int(round(cfg.photometric_max_shift * grid.patch_px))
+    offsets = {}
 
     def source_offset(k):
         """Frame-level luma offset between frame f and source k: median over points every 8 px they share."""
         if k not in offsets:
-            with prof("warp"):
-                q = hg.apply_homography(Minvs[k], fpts)
-                ok = np.isfinite(q).all(1) & (q[:, 0] >= 0) & (q[:, 0] <= W - 1) & (q[:, 1] >= 0) & \
-                    (q[:, 1] <= Hh - 1)
-                o = 0.0
-                if ok.sum() >= 16:
-                    sv = cv2.remap(frames[sources[k].frame][..., 0], q[ok, 0].astype(np.float32)[None],
-                                   q[ok, 1].astype(np.float32)[None], cv2.INTER_LINEAR)[0]
-                    o = float(np.median(cur[..., 0][fxy[ok, 1], fxy[ok, 0]].astype(np.float32) - sv))
-                offsets[k] = o if abs(o) <= cfg.max_global_offset else 0.0
+            q = hg.apply_homography(Minvs[k], fpts)
+            ok = np.isfinite(q).all(1) & (q[:, 0] >= 0) & (q[:, 0] <= W - 1) & (q[:, 1] >= 0) & (q[:, 1] <= Hh - 1)
+            o = 0.0
+            if ok.sum() >= 16:
+                sv = cv2.remap(frames[sources[k].frame][..., 0], q[ok, 0].astype(np.float32)[None],
+                               q[ok, 1].astype(np.float32)[None], cv2.INTER_LINEAR)[0]
+                o = float(np.median(cur[..., 0][fxy[ok, 1], fxy[ok, 0]].astype(np.float32) - sv))
+            offsets[k] = o if abs(o) <= cfg.max_global_offset else 0.0
         return offsets[k]
 
     def source_window(k, i):
         """Source k warped onto patch i +- S px (clipped to the frame) only: pixels, coverage mask, top-left."""
-        with prof("warp"):
-            x0, x1, y0, y1 = grid.rect(rows[i], cols[i])
-            wx0, wx1, wy0, wy1 = max(x0 - S, 0), min(x1 + S, W), max(y0 - S, 0), min(y1 + S, Hh)
-            xs, ys = np.meshgrid(np.arange(wx0, wx1, dtype=np.float64), np.arange(wy0, wy1, dtype=np.float64))
-            q = hg.apply_homography(Minvs[k], np.stack([xs.ravel(), ys.ravel()], 1)).reshape(*xs.shape, 2)
-            q = np.nan_to_num(q, nan=-1e6, posinf=-1e6, neginf=-1e6)
-            img = cv2.remap(frames[sources[k].frame], q[..., 0].astype(np.float32), q[..., 1].astype(np.float32),
-                            cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-            return img, grid.covered(sources[k].grid, q), (wx0, wy0)
+        x0, x1, y0, y1 = grid.rect(rows[i], cols[i])
+        wx0, wx1, wy0, wy1 = max(x0 - S, 0), min(x1 + S, W), max(y0 - S, 0), min(y1 + S, Hh)
+        xs, ys = np.meshgrid(np.arange(wx0, wx1, dtype=np.float64), np.arange(wy0, wy1, dtype=np.float64))
+        q = hg.apply_homography(Minvs[k], np.stack([xs.ravel(), ys.ravel()], 1)).reshape(*xs.shape, 2)
+        q = np.nan_to_num(q, nan=-1e6, posinf=-1e6, neginf=-1e6)
+        img = cv2.remap(frames[sources[k].frame], q[..., 0].astype(np.float32), q[..., 1].astype(np.float32),
+                        cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+        return img, grid.covered(sources[k].grid, q), (wx0, wy0)
 
-    def source_image(k):
-        """Source k's whole frame warped into frame f (pictures only)."""
-        if k not in images:
-            with prof("pictures"):
-                images[k] = cv2.warpPerspective(frames[sources[k].frame], sources[k].M, (W, Hh), flags=cv2.INTER_LINEAR)
-        return images[k]
-    metrics = {k: np.full(n, np.nan, np.float32) for k in ("mae", "cell_mae", "chroma_mae", "mean_resid", "offset",
-                                                          "detail_cur", "detail_ratio", "known_frac",
-                                                          "max_moving_share")}
-    n_bad = np.full(n, -1, np.int32)
-    step_scores = np.full((n, 3), np.nan, np.float32)
-    shift = np.zeros((n, 2), np.int8)
-    source = np.full(n, -1, np.int32)
-    fail = {k: np.zeros(n, bool) for k in REASONS}
     redundant = np.zeros(n, bool)
     cands = [[k for k in range(len(sources)) if cov[k, i] >= cfg.min_seen_fraction][:cfg.max_candidates]
              for i in range(n)]
-    primary = {}  # failed conditions of each patch's first candidate
-    for i in range(n):
-        if not cands[i]:
-            primary[i] = ["mixed_sources" if union_cov[i] >= cfg.min_seen_fraction else "not_seen"]
+    trying = {i: 0 for i in range(n) if cands[i]}  # patch -> index of the candidate source being tried
+    while trying:
+        same = []  # (patch, source) pairs that look the same; their motion is checked together
+        for i, j in trying.items():
+            k = cands[i][j]
+            off = source_offset(k)
+            img, wmask, origin = source_window(k, i)
+            if _looks_the_same(cur, img, wmask, origin, off, grid.rect(rows[i], cols[i]), S, cfg):
+                same.append((i, sources[k].frame))
+        passed = _moved_with_camera(f, same, rows, cols, grid, rec, motion, cfg)
+        for i, _ in (p for p, ok in passed.items() if ok):
+            redundant[i] = True
+        trying = {i: j + 1 for i, j in trying.items() if not redundant[i] and j + 1 < len(cands[i])}
 
-    def put_photo(i, k, p, off):
-        source[i] = sources[k].frame
-        metrics["offset"][i] = off
-        if p is not None:
-            for key in ("mae", "cell_mae", "chroma_mae", "mean_resid", "detail_cur", "detail_ratio"):
-                metrics[key][i] = p[key]
-            shift[i] = p["shift"]
-
-    def put_motion(i, m):
-        for key in ("known_frac", "max_moving_share"):
-            metrics[key][i] = m[key]
-        n_bad[i] = m["n_bad_steps"]
-        step_scores[i] = m["step_scores"]
-
-    state = {i: 0 for i in range(n) if cands[i]}  # patch -> index of the candidate being tried
-    while state:
-        pending = []
-        with prof("photometric"):
-            for i, j in list(state.items()):
-                k = cands[i][j]
-                off = source_offset(k)
-                img, wmask, origin = source_window(k, i)
-                p = _photometric(cur, img, wmask, origin, off, grid.rect(rows[i], cols[i]), S, cfg)
-                fl = _photo_fail(p, cfg)
-                if j == 0:
-                    put_photo(i, k, p, off)
-                if fl:
-                    if j == 0:
-                        primary[i] = fl[:1]
-                    state[i] = j + 1
-                else:
-                    pending.append((i, j, k, fl, p, off))
-        with prof("motion"):
-            res = _motion(f, list({(i, sources[k].frame) for i, _, k, _, _, _ in pending}), rows, cols, grid, rec,
-                          motion, cfg)
-        for i, j, k, fl, p, off in pending:
-            m = res[(i, sources[k].frame)]
-            if j == 0:
-                put_motion(i, m)
-            allf = fl + m["fails"]
-            if not allf:
-                redundant[i] = True
-                put_photo(i, k, p, off)
-                put_motion(i, m)
-                state[i] = len(cands[i])
-                continue
-            if j == 0:
-                primary[i] = allf[:1]
-            state[i] = j + 1
-        state = {i: j for i, j in state.items() if j < len(cands[i])}
-    for i, fl in primary.items():
-        if not redundant[i]:
-            for r in fl:
-                fail[r][i] = True
-
-    # the dropped unit: Mage's 2x2 block (one token), only if all its picked patches are redundant
-    drop_grid = np.zeros_like(selected)
+    # the dropped unit: Mage's 2x2 block (one token), if enough of its picked patches are redundant
     red_grid = np.zeros_like(selected)
     red_grid[rows, cols] = redundant
-    hb2, wb2 = selected.shape[0] // 2, selected.shape[1] // 2
-    sel_b = selected[:hb2 * 2, :wb2 * 2].reshape(hb2, 2, wb2, 2)
-    red_b = red_grid[:hb2 * 2, :wb2 * 2].reshape(hb2, 2, wb2, 2)
-    block_drop = sel_b.any((1, 3)) & ~(sel_b & ~red_b).any((1, 3))
-    drop_grid[:hb2 * 2, :wb2 * 2] = np.repeat(np.repeat(block_drop, 2, 0), 2, 1)
-    drop_grid &= selected
-    n_units, n_dropped = int(sel_b.any((1, 3)).sum()), int(block_drop.sum())
-    crop_list = []
-    if crops:
-        step = 2
-        frame_to_k = {s.frame: k for k, s in enumerate(sources)}
-        for r0, c0 in zip(*np.nonzero(drop_grid[::step, ::step])):
-            r0, c0 = int(r0) * step, int(c0) * step
-            x0, y0 = grid.x_edges[c0], grid.y_edges[r0]
-            x1, y1 = grid.x_edges[min(c0 + step, grid.wb)], grid.y_edges[min(r0 + step, grid.hb)]
-            i = int(np.flatnonzero((rows == r0) & (cols == c0))[0])
-            img = source_image(frame_to_k[int(source[i])])
-            sy, sx = int(shift[i][0]), int(shift[i][1])  # the matched position (best small shift)
-            sy = int(np.clip(sy, -y0, Hh - y1))
-            sx = int(np.clip(sx, -x0, W - x1))
-            crop_list.append({"row": r0, "col": c0, "cur": cur[y0:y1, x0:x1, 0].copy(),
-                              "seen": img[y0 + sy:y1 + sy, x0 + sx:x1 + sx, 0].copy(), "source": int(source[i]),
-                              "shift": (sy, sx)})
-    union = None
-    if seen_pixels:  # pixel mask of the whole seen map, for pictures only
-        with prof("pictures"):
-            union = np.zeros((Hh, W), bool)
-            for k in range(len(sources)):
-                union |= source_mask(k)
-    return {"rows": rows, "cols": cols, "seen_union": union_cov.astype(np.float32),
-            "seen_best": (cov.max(0) if len(sources) else np.zeros(n)).astype(np.float32), "source": source,
-            "n_candidates": np.array([len(c) for c in cands], np.int16), "shift": shift, "n_bad_steps": n_bad,
-            "step_scores": step_scores,
-            **metrics, "fail": fail, "redundant": redundant, "dropped": drop_grid[rows, cols],
-            "kept_grid": selected & ~drop_grid, "n_units": n_units, "n_dropped_units": n_dropped,
-            "seen_share_of_frame": seen_share, "seen": union, "crops": crop_list}
+    hb2, wb2 = selected.shape[0] // 2, selected.shape[1] // 2  # whole blocks: load_mage_selection checks the grid
+    sel_b, red_b = selected.reshape(hb2, 2, wb2, 2), red_grid.reshape(hb2, 2, wb2, 2)
+    n_sel, n_red = sel_b.sum((1, 3)), red_b.sum((1, 3))
+    block_drop = (n_sel > 0) & (n_red >= cfg.min_block_redundant_share * n_sel - 1e-9)
+    return np.repeat(np.repeat(block_drop, 2, 0), 2, 1) & selected
 
 
-def run_selection(video: str | None, tc: int | None, rec: dict, mv: dict, frames: dict,
-                  cfg: config.RedundancyConfig = config.REDUNDANCY, keep_seen: bool = False, crops: bool = False,
-                  groups: list | None = None, fundamentals: "fm.LazyFundamentals | None" = None):
-    """Go through Mage's sampled frames in time order. Returns ([one record per sampled frame, keyframes included],
-    MageGrid, Profile). groups: Mage's groups (default: loaded and checked for video and tc). fundamentals: Step 3's
-    F fits to share across calls (default: a new LazyFundamentals if cfg.step3)."""
+def run_selection(video: str, tc: int, rec: dict, mv: dict, frames: dict,
+                  cfg: config.RedundancyConfig = config.REDUNDANCY) -> tuple[list, np.ndarray, np.ndarray]:
+    """Go through Mage's sampled frames in time order. Returns (frame ids, is_keyframe (n,), dropped (n, hb, wb))."""
     W, Hh = int(rec["width"]), int(rec["height"])
-    if groups is None:
-        groups = load_mage_selection(video, tc, len(rec["H"]), W, Hh)
+    groups = load_mage_selection(video, tc, len(rec["H"]), W, Hh)
     hb, wb = groups[0].selected.shape[1:]
     grid = MageGrid(W, Hh, hb, wb)
-    prof = Profile()
-    if not cfg.step3:
-        fundamentals = None
-    elif fundamentals is None:
-        fundamentals = fm.LazyFundamentals(mv, rec)
-    motion = MotionResiduals(mv, rec, fundamentals, prof)
-    seen_map = SeenMap(rec, grid, cfg, prof)
-    out = []
+    motion = MotionResiduals(mv, rec, fm.LazyFundamentals(mv, rec) if cfg.step3 else None)
+    seen_map = SeenMap(rec, grid, cfg)
+    ids, is_key, dropped = [], [], []
     for g in groups:  # what the model saw in earlier groups counts as seen (Mage's token order is in time)
         for i, f in enumerate(g.frame_ids):
-            step = seen_map.advance(f)
-            row = {"group": g.group, "frame": f, "is_keyframe": i == 0, "step": step}
-            if i == 0:
-                seen_map.add(f, np.ones((hb, wb), bool), True)
-                row["n_units"] = (hb // 2) * (wb // 2)
-                row["seen_share_of_frame"] = 1.0
+            seen_map.advance(f)
+            if i == 0:  # the keyframe: kept whole
+                drop = np.zeros((hb, wb), bool)
+                seen_map.add(f, np.ones((hb, wb), bool))
             else:
-                res = assess_frame(f, frames, g.selected[i], seen_map, motion, cfg, crops=crops, seen_pixels=keep_seen)
-                seen_map.add(f, res.pop("kept_grid"), False)
-                seen = res.pop("seen")
-                if keep_seen:
-                    res["seen"] = seen
-                row.update(res)
-            out.append(row)
-    return out, grid, prof
+                drop = assess_frame(f, frames, g.selected[i], seen_map, motion, cfg)
+                seen_map.add(f, g.selected[i] & ~drop)
+            ids.append(f)
+            is_key.append(i == 0)
+            dropped.append(drop)
+    return ids, np.array(is_key), np.stack(dropped)
 
 
 def needed_frames(video: str, n_frames: int, tcs=(32, 16, 8)) -> set:
@@ -729,7 +511,7 @@ def decode_frames(path, need: set) -> dict:
 
 def load_inputs(video: str, tcs=(32, 16, 8)):
     """(rec, mv, frames): cached homographies, geometry motion vectors, and every sampled frame in colour (YCrCb)."""
-    sys.path.insert(0, str(REPO / "scripts" / "evaluation"))
+    sys.path.insert(0, str(REPO / "evaluation"))
     import vsibench
 
     dataset, scene = video.split("/")

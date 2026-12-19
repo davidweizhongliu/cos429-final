@@ -1,21 +1,21 @@
 #!/usr/bin/env python
 """Write HoldStill's drop decisions as token-drop entries for Mage-VL's flexible-budget eval (format: entries.py).
 
-For each video and target canvas: run the final method (redundancy.run_selection, config.REDUNDANCY: Step 2 + Step 3)
-on Mage's reader-fixed selection (results/mage_groups/), and write one entry
+For each video and target canvas: run the method (redundancy.run_selection, config.REDUNDANCY: sweep A, Step 2 +
+Step 3; --step2-only leaves Step 3 out) on Mage's reader-fixed selection (results/mage_groups/), and write one entry
 
     <out>/holdstill/<tag>/<codec_cache_entry>/{epipen_homography.npz, epipen_homography.json, epipen_build.json}
 
 where <codec_cache_entry> is the plain reader-fixed build's entry name recorded in the Mage group record. <out> mirrors
 <codec cache root>/reader_fix/ on the machine that runs the eval: copy <out>/holdstill/ there unchanged.
 
-Every entry is then checked offline with the partner's own token_drop.py (read only, not changed): the canvases'
-patch positions from the score dump go through TokenDrop._keep_mask exactly as in the eval, which checks the settings
-tag, the reader, and that every in-between block on the canvases is a baseline pick; the blocks it drops must be the
-blocks HoldStill drops.
+Every entry is then checked offline with evaluation/token_drop.py: the canvases' patch positions from the score dump
+go through TokenDrop._keep_mask exactly as in the eval, which checks the settings tag, the reader, and that every
+in-between block on the canvases is a baseline pick; the blocks it drops must be the blocks HoldStill drops.
 
-Run from the repo root with the mage env (dev videos; --split heldout only with the go-ahead):
-    python holdstill/export_entries.py --workers 24
+Run from the repo root with the mage env:
+    python holdstill/export_entries.py --split heldout --workers 24                # sweep A
+    python holdstill/export_entries.py --split heldout --workers 24 --step2-only   # its ablation, own tag
     python holdstill/export_entries.py --videos scannet/scene0030_02 --tcs 32      # one video
 """
 import argparse
@@ -37,8 +37,7 @@ import config  # noqa: E402
 import entries  # noqa: E402
 
 OUT_ROOT = REPO / "results" / "holdstill_entries"
-SPLITS = {"dev": REPO / "holdstill" / "splits" / "dev_videos.txt",
-          "heldout": REPO / "holdstill" / "splits" / "heldout_videos.txt"}
+SPLITS = {s: REPO / "evaluation" / "splits" / f"{s}_videos.txt" for s in ("dev", "heldout")}
 
 
 def block_any(m: np.ndarray) -> np.ndarray:
@@ -67,8 +66,9 @@ def video_timing(video: str) -> dict:
     return out
 
 
-def build_entry(video: str, tc: int, rows: list, t_decide: float, timing: dict) -> tuple[str, dict, dict]:
-    """(entry name, npz arrays, json summary) from one run_selection result."""
+def build_entry(video: str, tc: int, frame_ids: list, kf: np.ndarray, drop: np.ndarray, t_decide: float,
+                timing: dict, redundancy: config.RedundancyConfig = config.REDUNDANCY) -> tuple[str, dict, dict]:
+    """(entry name, npz arrays, json summary) from one run_selection result (frame_ids, kf, drop)."""
     import redundancy as rd
 
     run = rd.RUNS[tc]
@@ -76,24 +76,18 @@ def build_entry(video: str, tc: int, rows: list, t_decide: float, timing: dict) 
     z = np.load(rd.MAGE_GROUPS / run / f"{video}.npz")
     sel = z["selected"].astype(bool)
     fids = [int(f) for f in z["frame_id"]]
-    if [r["frame"] for r in rows] != fids:
-        raise RuntimeError(f"{video} tc{tc}: decision rows are not in the dump's frame order")
+    if frame_ids != fids:
+        raise RuntimeError(f"{video} tc{tc}: the decisions are not in the dump's frame order")
     hb, wb = sel.shape[1:]
-    drop = np.zeros_like(sel)
-    for i, r in enumerate(rows):
-        if not r["is_keyframe"]:
-            d = np.asarray(r["dropped"], bool)
-            drop[i, np.asarray(r["rows"])[d], np.asarray(r["cols"])[d]] = True
     if (drop & ~sel).any():
         raise RuntimeError(f"{video} tc{tc}: a dropped patch is not a Mage pick")
     demoted, base = block_any(drop), block_any(sel)
     b = drop.reshape(len(drop), hb // 2, 2, wb // 2, 2)
     if not np.array_equal(b.any((2, 4)), b.all((2, 4))):
         raise RuntimeError(f"{video} tc{tc}: a dropped unit is not a whole 2x2 block")
-    kf = np.array([r["is_keyframe"] for r in rows])
     if demoted[kf].any():
         raise RuntimeError(f"{video} tc{tc}: a keyframe block was dropped")
-    s = entries.settings()
+    s = entries.settings(redundancy)
     n_tok = j["tokens"]["total"]
     n_drop = int(demoted.sum())
     summary = {
@@ -101,7 +95,7 @@ def build_entry(video: str, tc: int, rows: list, t_decide: float, timing: dict) 
         "video": video, "target_canvas": tc, "codec_cache_entry": j["codec_cache_entry"],
         "mage_record": f"results/mage_groups/{run}/{video}",
         "decision": {"fallback": None, "threshold": None, "cutoff_grey": None, "method": "holdstill"},
-        "counts": {"frames": len(rows), "tokens_total": n_tok,
+        "counts": {"frames": len(fids), "tokens_total": n_tok,
                    "inbetween_tokens": j["tokens"]["n_inbetween_tokens"],
                    "baseline_selected_blocks": int(base[~kf].sum()), "demoted_blocks": n_drop,
                    "demoted_share_of_tokens": round(n_drop / n_tok, 6) if n_tok else None},
@@ -141,13 +135,14 @@ def write_index(out_root: Path, tag: str, results: list):
     path.write_text(json.dumps(index, indent=1, sort_keys=True) + "\n")
 
 
-def check_entry(entry: Path, video: str, tc: int, expected_drop: int) -> dict:
-    """Run the partner's TokenDrop._keep_mask (unchanged) on the canvases recorded in the score dump. Returns counts."""
-    sys.path.insert(0, str(REPO / "scripts" / "evaluation" / "flexible"))
+def check_entry(entry: Path, video: str, tc: int, expected_drop: int,
+                redundancy: config.RedundancyConfig = config.REDUNDANCY) -> dict:
+    """Run TokenDrop._keep_mask on the canvases recorded in the score dump. Returns counts."""
+    sys.path.insert(0, str(REPO / "evaluation"))
     import redundancy as rd
     import token_drop
 
-    entries.register(token_drop)  # this process only, as the eval wrapper does; the file is not changed
+    entries.register(token_drop)  # this process only, as the eval wrapper does
     run = rd.RUNS[tc]
     j = json.loads((rd.MAGE_GROUPS / run / f"{video}.json").read_text())
     z = np.load(rd.MAGE_GROUPS / run / f"{video}.npz")
@@ -166,7 +161,7 @@ def check_entry(entry: Path, video: str, tc: int, expected_drop: int) -> dict:
         (root / entries.FOLDER / tag / entry.name).symlink_to(entry)
         t = object.__new__(token_drop.TokenDrop)  # no processor: only the drop rule is exercised
         t.source_tag, t.source_folder = tag, token_drop.source_folder(tag)
-        t.expected_settings, t.patch, t.force_keep_all = entries.settings(), rd.MAGE_PATCH, False
+        t.expected_settings, t.patch = entries.settings(redundancy), rd.MAGE_PATCH
         meta = {"padded_hw": [gh * rd.MAGE_PATCH, gw * rd.MAGE_PATCH],
                 "groups": [{"frame_ids": g["frame_ids"]} for g in j["groups"]]}
         t._call = {"video": video, "out_dir": plain, "meta": meta}
@@ -178,7 +173,8 @@ def check_entry(entry: Path, video: str, tc: int, expected_drop: int) -> dict:
 
 
 def run_video(job) -> list:
-    video, tcs, out_root, check = job
+    video, tcs, out_root, check, step2_only = job
+    cfg = config.redundancy(step2_only)
     import cv2
 
     cv2.setNumThreads(1)
@@ -198,14 +194,14 @@ def run_video(job) -> list:
     out = []
     for tc in tcs:
         t1 = time.time()
-        rows, _, _ = rd.run_selection(video, tc, rec, mv, frames, config.REDUNDANCY)  # own F fits per tc, as checked
+        decisions = rd.run_selection(video, tc, rec, mv, frames, cfg)  # F is fitted anew for each tc
         t_dec = time.time() - t1 + t_load / len(tcs)  # decode/load shared evenly across the tcs
-        name, arrays, summary = build_entry(video, tc, rows, t_dec, timing)
+        name, arrays, summary = build_entry(video, tc, *decisions, t_dec, timing, cfg)
         entry = write_entry(out_root, name, arrays, summary)
         res = {"video": video, "tc": tc, "entry": str(entry), **summary["counts"],
                "decisions_sec": summary["timing_sec"]["decisions"]}
         if check:
-            res["check"] = check_entry(entry, video, tc, summary["counts"]["demoted_blocks"])
+            res["check"] = check_entry(entry, video, tc, summary["counts"]["demoted_blocks"], cfg)
         out.append(res)
     return out
 
@@ -218,9 +214,11 @@ def main():
     p.add_argument("--out", type=Path, default=OUT_ROOT, help="mirrors <codec cache root>/reader_fix/")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--no-check", action="store_true", help="skip the offline token_drop check")
+    p.add_argument("--step2-only", action="store_true", help="sweep A without Step 3 (the ablation); own tag")
     args = p.parse_args()
+    cfg = config.redundancy(args.step2_only)
     videos = args.videos or SPLITS[args.split].read_text().split()
-    jobs = [(v, args.tcs, args.out, not args.no_check) for v in videos]
+    jobs = [(v, args.tcs, args.out, not args.no_check, args.step2_only) for v in videos]
     t0 = time.time()
     results, failed = [], []
     if args.workers > 1:
@@ -244,9 +242,9 @@ def main():
             except Exception as e:  # noqa: BLE001
                 failed.append((j[0], repr(e)))
                 print(f"FAILED {j[0]}: {e!r}", flush=True)
-    tag = entries.tag()
-    report = {"tag": tag, "settings": entries.settings(), "split": None if args.videos else args.split,
-              "tcs": args.tcs, "videos": len(videos), "failed": failed, "wall_sec": round(time.time() - t0, 1),
+    tag = entries.tag(cfg)
+    report = {"tag": tag, "settings": entries.settings(cfg), "step2_only": args.step2_only,
+              "split": None if args.videos else args.split, "tcs": args.tcs, "videos": len(videos), "failed": failed, "wall_sec": round(time.time() - t0, 1),
               "per_tc": {}, "entries": sorted(results, key=lambda r: (r["tc"], r["video"]))}
     for tc in args.tcs:
         rs = [r for r in results if r["tc"] == tc]

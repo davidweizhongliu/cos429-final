@@ -1,0 +1,10 @@
+# Phase B of EpiPEN Step 2 (DESIGN.md, Decisions 2026-12-12, frozen settings): homography demotion with
+# the frozen settings (EpiPEN/hyperparameters.yaml), on the corrected reader, at tc32/16/8 on the debiased
+# set's held-out videos (evaluation/splits/heldout_ids.txt: 219 videos, 1,928 questions; the 55 development videos
+# chose the settings). Compare each run with the same tc's run in evaluation/baselines/baselines_reader_fix_debiased.txt,
+# scored on the same held-out questions (paired bootstrap over videos).
+# The demotion adds ~10-15 s of CPU per video at tc32 (less at tc16/8), so tc32 gets 12 shards instead of 8.
+# One run per line: arguments for submit_eval.sh. Run in this order by submit_queue.sh.
+--no-records-job --shards 12 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography demote --target-canvas 32
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography demote --target-canvas 16
+--no-records-job --shards 8 --gpu-time 00:30:00 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --codec-engine hevc --reader-fix --homography demote --target-canvas 8

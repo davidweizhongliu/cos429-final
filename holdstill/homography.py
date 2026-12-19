@@ -53,9 +53,9 @@ homography_info.json (fit settings, source provenance, summary under the default
 is reused only if the homography version, the FitConfig and the source geometry (geometry_version, its creation
 time, and motion_vectors.npz size + modification time) all match; the source file's sha256 is recorded too.
 
-Run from the repo root with the mage env (`source holdstill/slurm/env.sh`):
+Run from the repo root with the mage env (`source evaluation/slurm/ionic/env.sh`):
 
-    python holdstill/homography.py --videos-file holdstill/splits/dev_videos.txt --workers 8
+    python holdstill/homography.py --videos-file evaluation/splits/heldout_videos.txt --workers 8
 """
 
 import argparse
@@ -72,7 +72,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "holdstill"))
-sys.path.insert(0, str(REPO / "scripts" / "evaluation"))
+sys.path.insert(0, str(REPO / "evaluation"))
 
 import config  # noqa: E402
 import geometry_encode  # noqa: E402
@@ -156,7 +156,7 @@ def fit_homography(cur: np.ndarray, ref: np.ndarray, cfg: config.FitConfig):
     """RANSAC homography mapping ref (frame t-1) to cur (frame t). Returns (H or None, inlier mask or None).
 
     OpenCV's RANSAC refines the winning model on all its inliers (Levenberg-Marquardt) before returning. (MAGSAC++
-    was tried instead and gave less precise warps on codec vectors: log.md, 2026-12-13.)
+    was tried instead and gave less precise warps on codec vectors.)
     """
     if len(cur) < max(cfg.min_points, 4):
         return None, None
@@ -460,7 +460,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--videos", nargs="+", help="<dataset>/<scene> ...")
-    g.add_argument("--videos-file", help="one <dataset>/<scene> per line (e.g. holdstill/splits/dev_videos.txt)")
+    g.add_argument("--videos-file", help="one <dataset>/<scene> per line (e.g. evaluation/splits/dev_videos.txt)")
     g.add_argument("--questions", help="VSI-Bench config or question file; all its videos")
     p.add_argument("--ids-file", help="with --questions: keep only these question ids")
     p.add_argument("--workers", type=int, default=1)

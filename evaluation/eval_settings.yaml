@@ -1,0 +1,46 @@
+# Settings of the evaluation, shared by every run (baselines, EpiPEN, HoldStill): model, data, budgets, statistics.
+# Read through eval_settings.py. The methods' own settings: EpiPEN/hyperparameters.yaml and holdstill/config.py.
+#
+# Kinds of values:
+#   chosen   - decided by us (DESIGN.md, Decisions), frozen for the evaluation runs.
+#   preset   - fixed in advance by convention or derivation, never tuned.
+#   mirror   - copies a fact about Mage-VL so our code agrees with it; not a choice.
+
+# ---------------------------------------------------------------- evaluation (every run)
+evaluation:
+  model: "microsoft/Mage-VL"           # chosen; the revision is resolved and recorded in each run.json
+  questions: "debiased"                # chosen: VSI-Bench debiased set
+  backend: "codec"                     # chosen: Mage's codec path (the frames path is for reference only)
+  codec_engine: "hevc"                 # chosen: Mage's default traditional-codec path (dcvc-rt = context only)
+  target_canvases: [32, 16, 8]         # chosen: Mage's tc settings we evaluate; the first is the default
+  patch: 16                            # mirror: Mage's inference_base.py passes 16 (its config says 14)
+  max_pixels_codec: 150000             # mirror: inference_base.py's canvas pixel budget
+  max_pixels_frames: 4000000           # mirror: preprocessor_config.json (frames backend only)
+  num_frames: 32                       # chosen: frames backend only (not used by method runs)
+  max_new_tokens: 16                   # mirror: official VSI-Bench setting
+  do_sample: false                     # chosen: greedy decoding (reruns reproduce answers exactly)
+  reader_fix: true                     # chosen: every method run uses the corrected frame reader
+  dev_ids: "evaluation/splits/dev_ids.txt"            # chosen: 55 development videos (settings settled here)
+  heldout_ids: "evaluation/splits/heldout_ids.txt"    # chosen: 219 held-out videos (evaluated once)
+
+# Mage-VL's own codec settings: not set by us, listed for reference. All 49 are recorded in every cache entry's
+# meta.json ("config"); these are the ones that shape what we change. No code reads this section.
+mage_inherited:
+  num_sampled_frames: 256              # frames sampled per video (uniform_count)
+  group_size: 32
+  min_group_frames: 8
+  max_group_frames: 64
+  grouping_mode: "readiness"           # Mage's bit-cost "readiness" grouping
+  images_per_group: 4                  # canvases per group: the keyframe (kept whole) + in-between picks
+  block_size: 2                        # selection unit: 2x2 patches
+  score_source: "bitcost"              # bitcost_pct 99.0, log scale
+  per_frame_cap_ratio: 0.0             # hevc: no per-frame cap
+  avoid_keyframes: true                # with avoid_keyframe_offset 1 (see Mage's code)
+  max_dim: 616
+
+# ---------------------------------------------------------------- statistics (comparisons between runs)
+statistics:
+  bootstrap_unit: "video"              # chosen: all of a resampled video's questions go together
+  bootstrap_resamples: 1000            # preset
+  bootstrap_seed: 0                    # preset
+  interval: [2.5, 97.5]                # preset: 95% percentile interval

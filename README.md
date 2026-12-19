@@ -1,34 +1,45 @@
 # cos429-final
 
-Camera-motion-aware token reuse for codec-based video LMs (COS 429 final project).
-The method, plan, current status and journal are in [DESIGN.md](DESIGN.md); the original pitch is in
-[project_description.md](project_description.md).
-Two implementations live here: version 1 (EpiPEN, partner) and version 2 (HoldStill, `holdstill/`); [VERSIONS.md](VERSIONS.md)
-says which folder belongs to which.
+Camera-motion-aware token reuse for codec-based video language models (COS 429 final project).
 
-This README records each setup and experiment step as we take it, so the work can be reproduced.
-[Setup](#setup) is the current working process; the [Log](#log) below it says what went wrong along the way and why.
+When the camera moves, a codec-based video model such as Mage-VL spends visual tokens on scenery it has already seen.
+Both methods here find those patches from geometry and drop them, without training anything:
+
+| | **EpiPEN** ([EpiPEN/](EpiPEN/)) | **HoldStill** ([holdstill/](holdstill/)) |
+|---|---|---|
+| Geometry | SIFT + MAGSAC++ homography from each sampled frame straight to its group's keyframe | codec motion vectors: one homography per video frame, chained between sampled frames |
+| Step 2 (homography) | a block is redundant if it matches the warped keyframe (per-video Otsu cutoff) | a patch is redundant if one earlier frame covers it, looks the same there, and it moved with the camera on every step in between |
+| Step 3 (parallax) | fundamental matrix from the same matches; search along the epipolar line for a match | fundamental matrix from the motion vectors, used where the homography motion check fails |
+
+**Results: [RESULTS.md](RESULTS.md).** In short: up to 7.5% (EpiPEN) and 4.7% (HoldStill) fewer visual tokens on
+VSI-Bench, with no measurable change in accuracy.
+
+EpiPEN's design, decisions and journal are in [DESIGN.md](DESIGN.md); the original pitch is in
+[project_description.md](project_description.md).
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the codec-based video LM we build on. |
-| `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor-scene videos. |
-| `hyperparameters.yaml` | Every hyperparameter (evaluation, Step 2, planned Step 3, statistics), each marked chosen / preset / mirror / planned. The code reads it through `hyperparameters.py`; change values only in the YAML. |
-| `homography/` | Step 2 (homography demotion, ablation 1), one module per step. |
-| `EpiPEN/` | Step 3 (epipolar line search) and the full method, to be built; holds `panorama.py` and `utils.py`, COS 429 homework code (affine RANSAC) kept for a later RANSAC ablation. |
-| `scripts/tests/` | Slurm checks. `smoke_mage_vl.slurm` checks that Mage-VL inference works. |
-| `scripts/evaluation/` | VSI-Bench evaluation, shared by every run: `eval_mage_vl.py` (runner), `vsibench.py` (questions, official prompts and scoring), `eval_mage_vl.slurm` (job), logging and submission scripts. One subfolder per family of runs for what only those runs use (queue files, checks): `baselines/` now; `homography/`, `epipen/` etc. as they come. |
-| `scripts/evaluation/baselines/` | Baseline queue files; `reader_fix.py` + `count_copies.py`: the "frame reading corrected" baseline (`--reader-fix`) and the check for frames Mage's reader copies. |
-| `results/` | One folder per evaluation run: `run.json`, `shards/` (per-shard predictions and job log), merged `predictions.jsonl` and `summary.json`. |
-| `cache/` | Mage-VL codec preprocessing cache, one folder per video and setting (not tracked). |
-| `logs/` | Slurm output (not tracked). |
+| [`EpiPEN/`](EpiPEN/README.md) | The EpiPEN method: Step 2 (`homography/`), Step 3 (`epipen_*.py`), its settings, checks and run lists. |
+| [`holdstill/`](holdstill/README.md) | The HoldStill method: preprocessing, decision, export and eval scripts. |
+| `evaluation/` | Shared by both: the VSI-Bench runner and scorer, token dropping inside Mage-VL, run logging, the comparison script, the baselines, the development / held-out split, the comparison results, and job scripts for Della and ionic. |
+| [`RESULTS.md`](RESULTS.md) | All final results. |
+| `Mage/` | Submodule: [microsoft/Mage](https://github.com/microsoft/Mage) (MIT). Mage-VL is the model we build on. |
+| `VSI-Bench/` | Submodule: [nyu-visionx/VSI-Bench](https://huggingface.co/datasets/nyu-visionx/VSI-Bench) (Apache-2.0), the evaluation set of egocentric indoor videos. |
+| `results/`, `cache/`, `logs/` | Run outputs, Mage's codec cache and Slurm logs (not tracked). |
+
+HoldStill also uses two parts of EpiPEN's code: the fixed-budget demotion inside Mage's build
+(`EpiPEN/homography/homography_demotion.py`) and its entry check (`EpiPEN/tools/homography_check.py`).
+
+Only code used for the final evaluation is kept. Exploratory scripts, plots and the settings that were not chosen are in
+the git history (commit `d44a1e3` and earlier).
 
 ## Setup
 
-Tested on Della (`della-pli` login node, H100 compute nodes). Steps 1–5 need internet and run on the login node;
-Slurm compute nodes have no internet, so everything they use must be downloaded first.
+Written for Della (`della-pli` login node, H100 compute nodes); differences on ionic are listed
+[below](#setup-on-ionic). Steps 1–5 need internet and run on the login node; Slurm compute nodes have no internet, so
+everything they use must be downloaded first.
 
 ### 1. Clone with submodules
 
@@ -64,19 +75,9 @@ pip install "numpy==1.26.4" "pandas<3" "pyarrow<20"
 # PyAV, for the motion-vector records (run logging item 3); bundles its own FFmpeg, used by nothing else here
 pip install "av==18.1.1"
 
-# scikit-image (the homography method's Otsu cutoff) and matplotlib (its inspection plots); numpy pinned again so
-# pip cannot upgrade it
-pip install "scikit-image==0.26.0" "matplotlib==3.11.2" "numpy==1.26.4"
-
-# PyYAML reads hyperparameters.yaml (every script imports it); SciPy is pinned below 2.0 because EpiPEN/panorama.py
-# imports from scipy.ndimage.filters, which SciPy 2.0 removes
-pip install "pyyaml==6.0.4" "scipy==1.17.1" "numpy==1.26.4"
+# scikit-image (EpiPEN's Otsu cutoff) and PyYAML (the settings files); numpy pinned again so pip cannot upgrade it
+pip install "scikit-image==0.26.0" "pyyaml==6.0.4" "numpy==1.26.4"
 ```
-
-`EpiPEN/panorama.py` imports `utils` (`pad`, `unpad`, `get_output_space`, `warp_image`): that is the COS 429
-homework's helper file `EpiPEN/utils.py`, included in the repo, not a pip package (the PyPI package named `utils` is
-unrelated; do not install it). Only the later RANSAC ablation uses them; nothing in the current pipeline imports
-`panorama.py`.
 
 Check:
 
@@ -87,8 +88,7 @@ ffmpeg -hide_banner -decoders | grep -E ' (h264|hevc) '   # both should be liste
 which ffprobe cv-preinfer                                  # both inside the env
 python -c "import numpy, skimage, cv2; print(numpy.__version__, skimage.__version__, cv2.__version__)"
 # expect 1.26.4, 0.26.0 and 4.11.0 (OpenCV comes with Mage's requirements; SIFT and MAGSAC++ are in it)
-python -c "import yaml, scipy, hyperparameters; print(yaml.__version__, scipy.__version__)"   # from the repo root
-# expect 6.0.4 and 1.17.1
+python -c "import yaml; print(yaml.__version__)"   # expect 6.0.4
 ```
 
 ### 3. Mage-VL weights
@@ -120,7 +120,7 @@ questions over 288 scenes, and every referenced video should exist. The `debiase
 
 ```bash
 mkdir -p logs
-sbatch scripts/tests/smoke_mage_vl.slurm
+sbatch evaluation/slurm/della/smoke_mage_vl.slurm
 ```
 
 It runs the three examples from `Mage/mage_vl/README.md` (image, frame-sampled video, traditional-codec video) on one
@@ -135,38 +135,58 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1   # compute nodes have no interne
 export USE_HUB_KERNELS=NO                        # otherwise transformers tries to download kernels at load time
 ```
 
-### 6. Evaluate on VSI-Bench
+### Setup on ionic
+
+Job scripts for Princeton CS's ionic cluster are in `evaluation/slurm/ionic/` (shared) and `holdstill/slurm/`. They use
+account `allcs`, partitions `all,cs` and one A6000, and take their paths from `evaluation/slurm/ionic/env.sh`, which can
+also be sourced in a login shell. Differences to the steps above:
+
+| Step | Ionic |
+|---|---|
+| 2. Environment | Ionic has no system CUDA: run `conda install -c conda-forge "cuda-nvcc=13.0"` in the env and set `CUDA_HOME=$CONDA_PREFIX` before installing `causal-conv1d` and `mamba-ssm`. Keep `CONDA_PKGS_DIRS` and `PIP_CACHE_DIR` on scratch (home quota is about 5 GB). scikit-image is installed outside the env (`pip install --no-deps --target`) and added through `PYTHONPATH` in `env.sh`. |
+| 3. Weights | `HF_HOME=/n/fs/scratch/hl9442/hf_cache`, snapshot `d88b153` (same as on Della). |
+| 5. Smoke test | `sbatch evaluation/slurm/ionic/smoke_mage_vl.slurm` |
+
+- Ask for a GPU type: a plain `--gres=gpu:1` can land on an 11 GB RTX 2080 Ti, which is too small. Keep runs you compare
+  on one type.
+- Add `--exclude=node915`: that node has no `/usr/local/anaconda3`, so `env.sh` fails there (seen 2026-12-19).
+
+## Evaluate on VSI-Bench
+
+Submit everything from the repo root. This section covers the runner and the baselines; how to run each method is in
+[EpiPEN/README.md](EpiPEN/README.md) and [holdstill/README.md](holdstill/README.md).
+
+**On ionic**
 
 ```bash
-# several runs one after another, one command (queue file: one run's submit_eval.sh arguments per line). Each run is
-# submitted when the previous one ends; incomplete runs are resubmitted (up to 3 times). Stop: scancel --name=queue-<name>
-scripts/evaluation/submit_queue.sh scripts/evaluation/baselines/baselines_debiased.txt
+# the baseline of RESULTS.md (repeat with --target-canvas 16 and 8)
+args="--num-shards 8 --questions debiased --ids-file evaluation/splits/heldout_ids.txt --reader-fix --target-canvas 32"
+sbatch --array=0-7 evaluation/slurm/ionic/eval_mage_vl.slurm $args
+python evaluation/eval_mage_vl.py $args --merge-only        # progress; writes the score once everything is answered
 
-# usual way: one command submits the per-video records job (CPU) and then the shards (GPU array), which start only
-# if the records job succeeds. Checks the arguments first; --dry-run prints the sbatch commands without submitting.
-scripts/evaluation/submit_eval.sh --shards 8 --questions debiased --codec-engine dcvc-rt --target-canvas 32
+# compare two finished runs (paired bootstrap over videos)
+python evaluation/compare_runs.py results/<baseline run> results/<method run> --json comparison.json
+```
+
+**On Della**
+
+```bash
+# several runs one after another (queue file: one run's submit_eval.sh arguments per line). Each run is submitted when
+# the previous one ends; incomplete runs are resubmitted (up to 3 times). Stop: scancel --name=queue-<name>
+evaluation/slurm/della/submit_queue.sh evaluation/baselines/baselines_reader_fix_debiased.txt
+
+# one run: submits the per-video records job (CPU), then the shards (GPU array), which start only if that succeeds.
+# Checks the arguments first; --dry-run prints the sbatch commands without submitting.
+evaluation/slurm/della/submit_eval.sh --shards 8 --questions debiased --codec-engine dcvc-rt --target-canvas 32
 # GPUs: Della A100s (account karthikn) by default; --pli for PLI's H100s. --gpu-time 00:30:00 runs short shards in
 # gputest (usually starts at once). --no-records-job skips the CPU job; the shards then build missing records.
-
-# or step by step. Per-video records shared by all runs (CPU only; ~6-17 s per video, ~25 MB each; the evaluator
-# builds any that are missing, but that spends GPU-job time):
-sbatch scripts/evaluation/video_records.slurm --questions debiased
-# one job
-sbatch scripts/evaluation/eval_mage_vl.slurm --questions debiased --target-canvas 32
-# or 8 concurrent shards (job array; one GPU each)
-sbatch --array=0-7 scripts/evaluation/eval_mage_vl.slurm --num-shards 8 --questions debiased \
-    --codec-engine dcvc-rt --target-canvas 32
-# progress / merge, no GPU needed (same arguments, plus --merge-only)
-python scripts/evaluation/eval_mage_vl.py --num-shards 8 --questions debiased --codec-engine dcvc-rt \
-    --target-canvas 32 --merge-only
-python scripts/evaluation/vsibench.py results/mage_vl_codec_dcvcrt_tc32_debiased/predictions.jsonl
-
-# corrected baseline: hevc with Mage's reader switch that stops sampled frames being replaced by copies
-# (run names end in _readerfix; see scripts/evaluation/baselines/reader_fix.py)
-scripts/evaluation/submit_queue.sh scripts/evaluation/baselines/baselines_reader_fix_debiased.txt
-python scripts/evaluation/baselines/count_copies.py results/mage_vl_codec_hevc_tc32_debiased \
-    results/mage_vl_codec_hevc_readerfix_tc32_debiased
 ```
+
+**Corrected baseline.** Mage's released HEVC reader shows the model copies of earlier frames in place of some sampled
+frames. `--reader-fix` corrects this (run names contain `_readerfix`; see `evaluation/baselines/reader_fix.py`), and
+`evaluation/baselines/count_copies.py <run folder> [<run folder> ...]` counts the copies.
+
+Notes:
 
 - `--questions` takes `full`, `debiased`, `pruned` or a `.jsonl`/`.parquet` file; `--ids-file` keeps only listed ids.
 - `--backend codec` (default) with `--codec-engine hevc` (Mage default) or `dcvc-rt`, and `--target-canvas 32/16/8`;
