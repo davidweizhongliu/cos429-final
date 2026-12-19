@@ -7,3 +7,4 @@ results/
 # lock files (runs, shards, video records)
 *.lock
 holdstill/figures/
+scratch/
